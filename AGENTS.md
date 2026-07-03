@@ -32,6 +32,29 @@ can't be aimed at an unrelated repo; the token's own scope is still the real
 boundary. The destructive `gh repo` subcommands (delete/transfer/archive/rename/
 fork) and `gh repo create` stay blocked regardless of owner.
 
+## Reaching the user mid-run (send-to-user)
+
+Long or unattended runs (background agents, scheduled/headless `claude -p`
+pipelines) must not sit on important results until the final message. Per the
+Claude Fable prompting guide's send-to-user pattern, the native
+`PushNotification` tool is the delivery channel — and a standing instruction
+is required, because the model rarely calls it unprompted:
+
+- When you have content the user must see mid-run — a finished deliverable, a
+  gate that needs their decision, a failure that blocks the run, a direct
+  answer to something they asked earlier — write the full content where they
+  will read it (the session transcript or an artifact file), then call
+  `PushNotification` with a one-line pointer, under 200 characters, leading
+  with what they'd act on ("render failed: 2 QA blocks" beats "task update").
+- It is an attention channel, not a content channel: never push the
+  deliverable itself, and never notify for routine progress or narration —
+  unneeded notifications accumulate annoyance. A "not sent — terminal active"
+  result is expected behavior (the user is watching; your output already
+  reaches them), not an error.
+- Plain shell scripts have no native push path. Pipeline scripts must not try
+  to notify from bash — the Claude session driving the pipeline is the
+  notifier: put the push points at the gates in the driver prompt.
+
 ## Workflow: from issue to merged PR
 
 Work is tracked through GitHub Issues and lands via Pull Requests. Each change

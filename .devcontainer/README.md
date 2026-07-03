@@ -72,3 +72,20 @@ sudo tail -f /var/log/squid/access.log   # TCP_DENIED = not in allowlist
 - **Exposed ports** → uncomment/set `appPort` in `devcontainer.json`.
 - **Extra config/cache volumes** (e.g. a model cache) → add a `mounts` entry and
   a matching `chown` line in `post-create.sh`.
+
+## Validating mid-run push delivery
+
+Phone push requires the Claude app's Remote Control connection — pair it once
+and delivery works from any session on this machine. To validate away-mode
+delivery (the case a scheduled/background run actually depends on), fire a
+headless push probe from a context with no active terminal attached, e.g. a
+cron job or another shell that isn't watching the session:
+
+```bash
+claude -p "Call the PushNotification tool with message 'away-mode probe'" \
+  --allowedTools PushNotification
+```
+
+Confirm the push arrives on the phone. Running the same probe from an active
+terminal is not a valid test — the tool intentionally reports "not sent" there
+(you're already watching, so there's nothing to page you about).
