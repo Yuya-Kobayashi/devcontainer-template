@@ -77,9 +77,11 @@ main checkout (`git status`, `ls`, reading a file) are fine.
 
 ### Branch naming & merging back
 
-Branches use `<project>/<issue-slug>` (kebab-case project or initiative slug +
-short description, usually derived from the issue title); the worktree directory
-mirrors the branch name. Non-trivial work merges into `main` via a Pull Request
+Branches use `<project>/<issue-slug>`: `<project>` is the kebab-case slug of the
+initiative the issue belongs to — its milestone (or GitHub Project), e.g.
+milestone "Agent workflow v2" → `agent-workflow`; `<issue-slug>` is a short
+kebab-case description, usually derived from the issue title. The worktree
+directory mirrors the branch name. Non-trivial work merges into `main` via a Pull Request
 — never push directly to `main`:
 
 1. Commit on the feature branch, then push and open the PR **by default — don't
