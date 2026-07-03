@@ -32,14 +32,36 @@ can't be aimed at an unrelated repo; the token's own scope is still the real
 boundary. The destructive `gh repo` subcommands (delete/transfer/archive/rename/
 fork) and `gh repo create` stay blocked regardless of owner.
 
-## When to use a worktree
+## Workflow: from issue to merged PR
+
+Work is tracked through GitHub Issues and lands via Pull Requests. Each change
+travels the same path — issue → worktree + branch → PR (`Closes #N`) → merge →
+cleanup — and each agent works in isolation so several can run in parallel
+without stepping on each other.
+
+### Issues & milestones
+
+- **Every non-trivial change starts as an issue** and lands as a PR that links
+  it with `Closes #N`.
+- **One change, one issue.** A follow-on or design change discovered mid-work
+  gets its own issue and its own PR — file the issue first; never fold the
+  extra change silently into the current PR.
+- **Initiative-sized work enters as a milestone, never a bare issue.** Anything
+  bigger than one issue's worth becomes a GitHub milestone
+  (`<topic> vN — <subtitle>`) with an anchor issue holding the plan, and every
+  issue of the initiative is assigned to it. (`gh` gotcha: `--milestone` takes
+  the milestone *title*, not its number.)
+- If the repo uses a GitHub Project board, keep each issue's Status current
+  (Todo → In Progress → Done) as work progresses.
+
+### When to use a worktree
 
 The **main checkout stays on `main`** — several sessions may run against it at
 once, so it must stay a clean `main` working tree. **Before you `Write`/`Edit`
 any file**, create an isolated worktree under `.worktrees/` and `cd` into it:
 
 ```sh
-# from the repo root, for a task with slug "my-change"
+# from the repo root, for issue #42 with slug "my-change"
 git worktree add .worktrees/<project>/my-change -b <project>/my-change main
 cd .worktrees/<project>/my-change
 ```
@@ -55,13 +77,26 @@ main checkout (`git status`, `ls`, reading a file) are fine.
 
 ### Branch naming & merging back
 
-Branches use `<project>/<slug>` (kebab-case project + short description); the
-worktree directory mirrors the branch name. Non-trivial work merges into `main`
-via a Pull Request — never push directly to `main`:
+Branches use `<project>/<issue-slug>` (kebab-case project or initiative slug +
+short description, usually derived from the issue title); the worktree directory
+mirrors the branch name. Non-trivial work merges into `main` via a Pull Request
+— never push directly to `main`:
 
-1. Commit on the feature branch, then `git push -u origin <project>/<slug>`.
-2. `gh pr create --base main --title "..." --body "..."` (link the issue with `Closes #N`).
-3. After merge, `git worktree remove .worktrees/<project>/<slug>` from the main checkout.
+1. Commit on the feature branch, then push and open the PR **by default — don't
+   wait to be asked**: `git push -u origin <project>/<issue-slug>`, then
+   `gh pr create --base main --title "..." --body "..."` (link the issue with
+   `Closes #N`).
+2. After merge, `git worktree remove .worktrees/<project>/<issue-slug>` from the
+   main checkout.
+
+Two rules protect work already in flight:
+
+- **Never force-push a branch whose PR may have merged.** Check
+  `gh pr view --json state` first — an amend + force-push after merge strands
+  the new commit on a branch no PR will ever merge.
+- **Stacked PRs: retarget to `main` before merging.** Never merge a PR whose
+  base is another feature branch; merge the base PR first, then retarget the
+  dependent PR to `main` — otherwise it lands on a stale non-main base.
 
 ## Model split: Fable orchestrates, pinned agents execute
 
