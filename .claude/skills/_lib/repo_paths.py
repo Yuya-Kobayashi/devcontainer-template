@@ -18,6 +18,13 @@ but two classes of repo-rooted data want to escape it in opposite directions:
   committed in place — no copy-into-worktree then revert-main dance.
   Use `corpus_root()`.
 
+* **Review items** — gitignored hand-offs a *human* is expected to open and
+  read: a finished deliverable, a draft, a generated report, a screenshot, a
+  diff to eyeball. Like the cache they belong to the shared **main checkout**,
+  so a human finds them at a shallow, stable top-level path (`cache/review/`)
+  instead of navigating down into `.worktrees/<project>/<slug>/`. They are not
+  committed — that is what separates them from the corpus. Use `review_root()`.
+
 The seam between them is the `AGENT_CORPUS_ROOT` environment variable: a
 multi-agent orchestrator sets it to the run's worktree before driving the
 stages, so every stage's corpus output lands there while its cache reads/writes
@@ -85,3 +92,20 @@ def corpus_root() -> Path:
             "it must name the run's worktree."
         )
     return root.resolve()
+
+
+def review_root() -> Path:
+    """Return the dir for gitignored hand-offs a human is meant to open and read.
+
+    Resolves to `cache/review/` in the **main checkout** (via `cache_root()`), so
+    a review item written from any worktree surfaces at the same shallow, stable
+    top-level path — the human never has to navigate into
+    `.worktrees/<project>/<slug>/` to find what to look at. The directory is
+    created if it does not exist, so callers can write straight into it.
+
+    This is *not* the corpus: review items are gitignored, not committed. Use
+    `corpus_root()` for a run's committed output instead.
+    """
+    root = cache_root() / "cache" / "review"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
