@@ -61,9 +61,7 @@
       "Bash(uv run*)",
       "Bash(pre-commit*)",
 
-      "Write(.worktrees/**)",
       "Edit(.worktrees/**)",
-      "Write(.claude/skills/**)",
       "Edit(.claude/skills/**)"
     ],
     "deny": [
@@ -83,10 +81,6 @@
       "Read(/etc/sudoers.d/**)",
       "Read(/etc/shadow)",
 
-      "Write(/home/vscode/.claude/**)",
-      "Write(/home/vscode/.ssh/**)",
-      "Write(/home/vscode/.aws/**)",
-      "Write(/etc/**)",
       "Edit(/home/vscode/.claude/**)",
       "Edit(/home/vscode/.ssh/**)",
       "Edit(/home/vscode/.aws/**)",
