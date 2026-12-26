@@ -35,10 +35,9 @@ fork) and `gh repo create` stay blocked regardless of owner.
 ## Reaching the user mid-run (send-to-user)
 
 Long or unattended runs (background agents, scheduled/headless `claude -p`
-pipelines) must not sit on important results until the final message. Per the
-Claude Fable prompting guide's send-to-user pattern, the native
-`PushNotification` tool is the delivery channel — and a standing instruction
-is required, because the model rarely calls it unprompted:
+pipelines) must not sit on important results until the final message. The
+native `PushNotification` tool is the delivery channel. This is a standing
+instruction for any main model; do not wait to be asked:
 
 - When you have content the user must see mid-run — a finished deliverable, a
   gate that needs their decision, a failure that blocks the run, a direct
@@ -123,58 +122,65 @@ Two rules protect work already in flight:
   base is another feature branch; merge the base PR first, then retarget the
   dependent PR to `main` — otherwise it lands on a stale non-main base.
 
-## Model split: Fable orchestrates, pinned agents execute
+## Model split: the main loop orchestrates, pinned agents execute
 
-When the main loop runs on a **Fable** (Mythos-class) model, spend it on what
-it is uniquely good at — planning, architecture, judgment calls — and
-delegate the mechanical work to the pinned agents in `.claude/agents/`:
+An **orchestrator-class** main model is Fable, or Opus 5.6 or later. It plans,
+decides and reviews, and hands work to the pinned agents in `.claude/agents/`
+when that pays. On any other main model the split does not apply.
+
+Delegation keeps an agent's reading and output out of the main context. On
+Fable it also moves work to a cheaper model; on Opus the full-tier agents cost
+the same per token, so the smaller context is the only gain.
+
+**Delegate** independent work that can run in parallel, bulky reading or output,
+work larger than one context window, and a fresh review of finished work.
+
+**Keep in the main loop** planning, final review and judgment, orchestration
+`Bash` (git/gh/skills), anything that needs the full conversation, small edits,
+and a single chain of dependent steps whose context is already loaded, which an
+agent would have to load again.
+
+Treat this as the user's standing request for subagent use in every session. It
+is a convention, not a hook.
 
 | Agent | Tier | Delegate to it |
 |---|---|---|
-| `coder` | full | Writing/editing files + the change's own tests, builds, formatters — anything whose plan may need judgment mid-flight |
-| `coder-lite` | budget | Routine, fully-specified, low-risk implementation: spelled-out diffs, renames, boilerplate, doc/config tweaks with clear acceptance checks |
-| `worker` | full | Non-editing legwork: bulk reading, codebase exploration/search, verifying a change against acceptance checks, adversarial second opinions, research sweeps — returns findings, never edits |
-| `worker-lite` | budget | Mechanical legwork: grep-and-summarize sweeps, checklist verification, inventory-style fact collection |
+| `coder` | full | Edits plus their tests, builds and formatters, when the plan may need judgment mid-flight |
+| `coder-lite` | budget | Routine, fully specified, low-risk edits: spelled-out diffs, renames, boilerplate, doc/config tweaks |
+| `worker` | full | Non-editing legwork: bulk reading, code search, verifying a change, second opinions, research |
+| `worker-lite` | budget | Mechanical collection: grep-and-summarize sweeps, checklist verification, inventories |
 
-Hand `coder`/`coder-lite` a concrete plan, the target files or worktree,
-and acceptance checks, and review the report and diff when it returns.
-Choose the budget tier only when the task cannot need judgment mid-flight:
-rework is reviewed and re-briefed by the orchestrator at main-loop rates,
-which erases budget-tier savings quickly.
+Give `coder`/`coder-lite` a concrete plan, the target files or worktree, and
+acceptance checks, then review its report and diff. Choose a budget tier only
+when the task cannot need judgment mid-flight: rework costs more than it saves.
 
-**Agent names are role + tier, never model names.** Each agent pins its
-model in its own frontmatter (`model:`), and that line is the only place a
-model is named — retargeting a tier to a new model is a one-line
-frontmatter edit with no renames anywhere else. Keep model names out of
-agent names, docs, and prompts.
+**Choose the model by choosing the agent.** Agent names are role + tier, never
+model names. Each agent pins `model:` and `effort:` in its frontmatter, so
+retargeting a tier is an edit to one file; keep model names out of prompts and
+other docs. Do not use the Agent tool's per-call `model` override or set
+`CLAUDE_CODE_SUBAGENT_MODEL_FORCE`: both outrank the pin, so the agent's file no
+longer says what runs.
 
-**Choose the model by choosing the agent — pins live in frontmatter, never
-the call.** The Agent tool's per-invocation `model` override does not
-survive an interrupt: resuming a background agent re-resolves the model
-from the agent definition, and an overridden run silently continues on the
-session model (observed: 29 turns on the pinned model, then the session
-model from the resume onward). Use a per-call override only for a short,
-foreground, run-to-completion call. Never set `CLAUDE_CODE_SUBAGENT_MODEL`
-— it outranks both the frontmatter and the per-call parameter, removing
-the choice entirely.
+**Prefer pinned agents to built-ins.** This repo does not pin a built-in's model
+or effort, and general-purpose inherits the session model. Use `worker` for what
+Explore or a read-only general-purpose agent would do, and `coder` for
+implementation. If no pinned agent fits, work in the main loop or add one.
 
-**Don't spawn unpinned agents on Fable.** The built-in agent types
-(general-purpose, Explore, Plan, claude, guide agents) carry no frontmatter
-pin, so they inherit the session model and bill at main-loop rates. Route
-every delegation through the pinned roster above — `worker` covers what
-Explore or a read-only general-purpose spawn would do; `coder` covers
-implementation. If a task genuinely fits no pinned agent, run it in the
-main loop or add a pinned agent for it rather than reaching for a built-in.
+**Effort.** `modelSettings` in `.claude/settings.json` sets the Opus main loop to
+xhigh. Its key names one model version, so update it for each new Opus release.
+Every agent pins `effort:`; without it, an agent inherits the session's level.
+Never set `CLAUDE_CODE_EFFORT_LEVEL`: it overrides both.
 
-**Keep in the main loop:** planning, final review and judgment,
-orchestration `Bash` (git/gh/skills), and anything that needs the full
-conversation context.
+### Main-loop token use
 
-This is a standing instruction — treat it as the user having asked for
-subagent use, every session. It is a convention, not a hook: honor it by
-default, and edit directly only when a delegation round-trip is clearly
-wasteful (e.g. a one-line fix you must verify yourself anyway). On a
-non-Fable main model the split does not apply.
+Cost is mostly context size times turns, so keep both small:
+
+- Batch independent tool calls in one turn.
+- Print only what you need: counts, filtered lines, line ranges. Send bulky
+  output to a file; Bash output over `bashOutputMaxChars` (settings.json) is
+  cut to a preview plus a file path.
+- Ask agents for short reports: conclusions and `file:line` references.
+- Start a new session for unrelated work instead of carrying old context.
 
 ## Shared cache vs. corpus
 
