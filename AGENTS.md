@@ -143,6 +143,15 @@ agent would have to load again.
 Treat this as the user's standing request for subagent use in every session. It
 is a convention, not a hook.
 
+**Two kinds of session.** A normal session orchestrates as described above, and
+may make small edits and run commands itself. A session started with
+`claude --agent orchestrator` (`.claude/agents/orchestrator.md`) cannot edit or
+run commands, so on any main model it hands every such step to an agent: code,
+commits, pushes, issues, pull requests and merges to `coder` or `coder-lite`,
+and reviews to a `worker` that did not write the change. It has a change merged
+only if the user or this file allows it. The agents take git and GitHub steps
+only when told, so the brief must name each one.
+
 | Agent | Tier | Delegate to it |
 |---|---|---|
 | `coder` | full | Edits plus their tests, builds and formatters, when the plan may need judgment mid-flight |
@@ -155,9 +164,9 @@ acceptance checks, then review its report and diff. Choose a budget tier only
 when the task cannot need judgment mid-flight: rework costs more than it saves.
 
 **Choose the model by choosing the agent.** Agent names are role + tier, never
-model names. Each agent pins `model:` and `effort:` in its frontmatter, so
-retargeting a tier is an edit to one file; keep model names out of prompts and
-other docs. Do not use the Agent tool's per-call `model` override or set
+model names. Each agent in the table pins `model:` and `effort:` in its
+frontmatter, so retargeting a tier is an edit to one file; keep model names out
+of prompts and other docs. Do not use the Agent tool's per-call `model` override or set
 `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`: both outrank the pin, so the agent's file no
 longer says what runs.
 
@@ -168,7 +177,9 @@ implementation. If no pinned agent fits, work in the main loop or add one.
 
 **Effort.** `modelSettings` in `.claude/settings.json` sets the Opus main loop to
 xhigh. Its key names one model version, so update it for each new Opus release.
-Every agent pins `effort:`; without it, an agent inherits the session's level.
+Every agent in the table pins `effort:`; without it, an agent inherits the
+session's level. `orchestrator` pins neither model nor effort on purpose: it is
+the main session, so the session's own model and `modelSettings` apply.
 Never set `CLAUDE_CODE_EFFORT_LEVEL`: it overrides both.
 
 ### Main-loop token use
