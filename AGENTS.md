@@ -54,27 +54,12 @@ instruction for any main model; do not wait to be asked:
   to notify from bash — the Claude session driving the pipeline is the
   notifier: put the push points at the gates in the driver prompt.
 
-## Workflow: from issue to merged PR
+## Workflow: from worktree to merged PR
 
-Work is tracked through GitHub Issues and lands via Pull Requests. Each change
-travels the same path — issue → worktree + branch → PR (`Closes #N`) → merge →
-cleanup — and each agent works in isolation so several can run in parallel
-without stepping on each other.
-
-### Issues & milestones
-
-- **Every non-trivial change starts as an issue** and lands as a PR that links
-  it with `Closes #N`.
-- **One change, one issue.** A follow-on or design change discovered mid-work
-  gets its own issue and its own PR — file the issue first; never fold the
-  extra change silently into the current PR.
-- **Initiative-sized work enters as a milestone, never a bare issue.** Anything
-  bigger than one issue's worth becomes a GitHub milestone
-  (`<topic> vN — <subtitle>`) with an anchor issue holding the plan, and every
-  issue of the initiative is assigned to it. (`gh` gotcha: `--milestone` takes
-  the milestone *title*, not its number.)
-- If the repo uses a GitHub Project board, keep each issue's Status current
-  (Todo → In Progress → Done) as work progresses.
+Each change travels the same path — worktree + branch → PR → merge → cleanup —
+and each agent works in isolation so several can run in parallel without stepping
+on each other. How work is planned and tracked is up to the project: add its rules
+here.
 
 ### When to use a worktree
 
@@ -83,7 +68,7 @@ once, so it must stay a clean `main` working tree. **Before you `Write`/`Edit`
 any file**, create an isolated worktree under `.worktrees/` and `cd` into it:
 
 ```sh
-# from the repo root, for issue #42 with slug "my-change"
+# from the repo root, for a change with slug "my-change"
 git worktree add .worktrees/<project>/my-change -b <project>/my-change main
 cd .worktrees/<project>/my-change
 ```
@@ -99,19 +84,16 @@ main checkout (`git status`, `ls`, reading a file) are fine.
 
 ### Branch naming & merging back
 
-Branches use `<project>/<issue-slug>`: `<project>` is the kebab-case slug of the
-initiative the issue belongs to — its milestone (or GitHub Project), keeping any
-version, e.g. milestone "Agent workflow v2" → `agent-workflow-v2`; `<issue-slug>`
-is a short kebab-case description, usually derived from the issue title. The
-worktree directory mirrors the branch name. Non-trivial work merges into `main` via a Pull Request
-— never push directly to `main`:
+Branches use `<project>/<slug>`, both in kebab-case: `<project>` is the larger goal
+or area that the change belongs to, and `<slug>` describes the change. The worktree
+directory mirrors the branch name. Non-trivial work merges into `main` via a Pull
+Request — never push directly to `main`:
 
 1. Commit on the feature branch, then push and open the PR **by default — don't
-   wait to be asked**: `git push -u origin <project>/<issue-slug>`, then
-   `gh pr create --base main --title "..." --body "..."` (link the issue with
-   `Closes #N`).
-2. After merge, `git worktree remove .worktrees/<project>/<issue-slug>` from the
-   main checkout.
+   wait to be asked**: `git push -u origin <project>/<slug>`, then
+   `gh pr create --base main --title "..." --body "..."`.
+2. After merge, `git worktree remove .worktrees/<project>/<slug>` from the main
+   checkout.
 
 Two rules protect work already in flight:
 

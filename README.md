@@ -113,4 +113,6 @@ project: do this once in each repo. See the
 
 Add system packages to `.devcontainer/Dockerfile`, network endpoints to
 `.devcontainer/allowed-domains.acl`, and project build/test/run notes to
-`AGENTS.md`. See `.devcontainer/README.md` → "Customize per project".
+`AGENTS.md`, together with your rules for planning and tracking work, such as
+issues and milestones. The template prescribes none. See
+`.devcontainer/README.md` → "Customize per project".
