@@ -6,12 +6,16 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+MODE_KEYS = ("defaultMode", "disableBypassPermissionsMode")
+# Only the container's managed settings choose the permission mode.
+MODES = {".claude/settings.json": (None, None),
+         ".devcontainer/managed-settings.json": ("auto", "disable")}
 
 
 def main() -> int:
     problems = []
     file_rules = {}
-    for name in (".claude/settings.json", ".devcontainer/managed-settings.json"):
+    for name, modes in MODES.items():
         settings = json.loads((ROOT / name).read_text())
         permissions = settings["permissions"]
         denied = [rule for rule in permissions["deny"] if re.match(r"(Read|Edit)\(", rule)]
@@ -20,8 +24,9 @@ def main() -> int:
         # silently protects nothing. Absolute paths start with `//` or `~/`.
         problems += [f"{name}: {rule} is not an absolute path" for rule in denied
                      if not re.match(r"\w+\((//|~/)", rule)]
-        if "defaultMode" in permissions:
-            problems.append(f"{name}: sets a permission mode")
+        for key, expected in zip(MODE_KEYS, modes):
+            if permissions.get(key) != expected:
+                problems.append(f"{name}: {key} is {permissions.get(key)!r}, not {expected!r}")
         guards = [hook for entry in settings["hooks"]["PreToolUse"] for hook in entry["hooks"]
                   if entry["matcher"] == "Bash" and "bash-guard.py" in hook["command"]]
         if [hook.get("onFailure") for hook in guards] != ["block"]:

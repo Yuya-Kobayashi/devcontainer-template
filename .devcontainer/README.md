@@ -24,7 +24,7 @@ The container's own files:
 | `devc-lock/` | Local Feature: loads the firewall and starts the proxy on every start, removes `sudo` |
 | `post-create.sh` | Installs the agents and git hooks as `vscode`, once per container |
 | `check.sh` | Tests the lock from the host |
-| `managed-settings.json` | Claude Code policy, installed root-owned in `/etc/claude-code/`: the credential rules and the Bash guard |
+| `managed-settings.json` | Claude Code policy, installed root-owned in `/etc/claude-code/`: the permission mode, the credential rules and the Bash guard |
 
 ## Security model
 
@@ -46,11 +46,13 @@ The deny rules and the Bash guard prevent mistakes. They are not a security
 boundary: they only see the text of a command. The boundary is the lock above
 and the scope of the [GitHub token](#github-token).
 
-- **Permission mode.** The project sets none. Interactive sessions start in auto
-  mode. `claude -p` starts in default mode, where calls that would need approval
-  are denied: pass `--permission-mode auto` for unattended runs. Claude Code
-  ignores a bypass mode in project settings, so an owner who wants one has to set
-  it in user or managed settings.
+- **Permission mode.** In the container, every session starts in
+  [auto mode](https://code.claude.com/docs/en/permission-modes.md), `claude -p`
+  too, so unattended runs need no flag. Bypass mode is off: the flags that ask for
+  it silently give auto mode. `--permission-mode plan` still works. In a
+  `claude -p` run, an action that auto mode blocks is not run, and three blocks in
+  a row or 20 in total end auto mode. A root-owned file in the image sets this. To
+  change it, edit `managed-settings.json` on the host and rebuild the container.
 - **Deny rules** in `.claude/settings.json` cover `~/.ssh`, `~/.aws`, the gh config,
   `~/.netrc`, the Claude and Codex login files, and `/etc`. The rest of `~/.claude`
   stays readable, because memory and saved tool output are there.

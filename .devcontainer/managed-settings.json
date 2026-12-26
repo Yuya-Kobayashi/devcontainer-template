@@ -1,5 +1,7 @@
 {
   "permissions": {
+    "defaultMode": "auto",
+    "disableBypassPermissionsMode": "disable",
     "deny": [
       "Read(~/.claude/.credentials.json)",
       "Read(~/.claude/.claude.json)",

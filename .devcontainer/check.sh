@@ -120,6 +120,14 @@ lock_files_protected() {
     done'
 }
 
+permission_mode_set() {
+  as_vscode /usr/local/bin/python3 -I -c '
+import json
+permissions = json.load(open("/etc/claude-code/managed-settings.json"))["permissions"]
+assert permissions["defaultMode"] == "auto"
+assert permissions["disableBypassPermissionsMode"] == "disable"'
+}
+
 # The managed copy of the Bash guard runs, and tells the two commands apart.
 managed_guard_works() {
   # shellcheck disable=SC2016  # expands in the container
@@ -166,6 +174,7 @@ run_checks() {
   check "no-new-privileges set" no_new_privs
   check "sudo unavailable" sudo_unavailable
   check "lock and policy files not writable" lock_files_protected
+  check "auto mode set, bypass mode off" permission_mode_set
   check "managed Bash guard works" managed_guard_works
   check "root's PATH not writable" root_path_safe
   check ".devcontainer read-only" config_read_only
