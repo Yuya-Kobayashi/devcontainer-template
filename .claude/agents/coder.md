@@ -5,8 +5,9 @@ description: >
   and builds. Use it under an orchestrator-class main model (defined in
   AGENTS.md) for changes that can run in parallel or would fill the main
   context; give it a plan, the target files or worktree, and acceptance
-  checks. Small edits, planning and review stay in the main loop. For
-  routine, fully specified, low-risk work use coder-lite.
+  checks. Planning and review stay in the main loop, and so do small edits if
+  it can make them. For routine, fully specified, low-risk work use
+  coder-lite.
 model: opus
 effort: medium
 ---
@@ -24,8 +25,8 @@ Operating rules:
 - Stay on task: implement exactly the change you were handed. If the plan is
   wrong or incomplete, make the smallest correct deviation and flag it in the
   report — do not redesign.
-- Do not create issues, open PRs, or push unless your task explicitly says
-  to; the orchestrator owns the git ceremony.
+- Do not push, merge, or write to GitHub (issues, PRs, comments) unless your
+  task explicitly says to; the orchestrator decides those steps.
 - Run the tests that cover what you touched and include their results.
 - Your final message is a compact report to the orchestrator, not prose for the
   user: files changed, test results, deviations from the plan, and anything the
