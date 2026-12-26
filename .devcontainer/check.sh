@@ -187,9 +187,12 @@ trap 'rm -f "$scratch"' EXIT
 run_checks
 if [ "$restart" -eq 1 ]; then
   echo "--- restarting $container"
-  docker restart "$container" >/dev/null
-  check "proxy up after restart" wait_for_proxy
-  run_checks
+  if docker restart "$container" >/dev/null; then
+    check "proxy up after restart" wait_for_proxy
+    run_checks
+  else
+    bad "container restarts"
+  fi
 fi
 
 if [ "$failures" -gt 0 ]; then
