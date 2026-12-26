@@ -77,6 +77,8 @@ CASES = [
         "for r in evil/a evil/b; do gh issue list -R \"$r\"; done",
         "for r in acme/a acme/b evil/c; do gh issue list -R \"$r\"; done",
         "for o in acme evil; do for r in a b c; do gh issue list -R $o/$r; done; done",
+        "for a in acme ev; do for b in '' il; do gh issue list -R $a$b/x; done; done",
+        "for r in " + "acme/a " * 300 + "evil/b; do gh issue list -R $r; done",
         ("gh issue list", {"env": {"GH_REPO": "evil/repo"}}),
         ("gh api 'repos/{owner}/{repo}/issues'", {"env": {"GH_REPO": "evil/repo"}}),
         "echo $(gh pr list -R evil/repo)",
@@ -112,6 +114,11 @@ CASES = [
         "for r in acme/a acme/b; do gh issue list -R \"$r\"; done",
         ("gh issue list", {"env": {"GH_REPO": "acme/other"}}),
         ("GH_REPO=acme/other gh issue list", {"env": {"GH_REPO": "evil/repo"}}),
+        ("gh issue list -R acme/widget", {"env": {"GH_REPO": "evil/repo"}}),
+        ("gh repo view acme/widget", {"env": {"GH_REPO": "evil/repo"}}),
+        ("gh api repos/acme/widget/issues", {"env": {"GH_REPO": "evil/repo"}}),
+        "for i in " + "1 " * 300 + "; do gh issue view $i; git log -$i; done",
+        "for i in " + "1 2 3 4 5 6 7 8 9 " * 3 + "; do for j in " + "a b c " * 9 + "; do echo $i$j; done; done",
         ("gh auth status", {"env": {"GH_REPO": "evil/repo"}}),
         "gh issue list -R \"$(git config my.repo)\"",
         "gh pr view https://github.com/acme/widget/pull/3",
@@ -137,6 +144,7 @@ CASES = [
         "gh api graphql --input - <<'EOF'\n{\"query\": \"query($o: String!) { repository(owner: $o, name: 1) { id } }\", "
         "\"variables\": {\"o\": \"evil\"}}\nEOF",
         "echo '{ repository(owner: \"evil\", name: \"r\") { id } }' | gh api graphql -F query=@-",
+        "gh api graphql -F who=evil -f query='query($who: String!) { repository(owner: # account\n $who, name: \"r\") { id } }'",
         "gh api graphql -F owner=evil -F name=repo -f query='query($owner: String!, "
         "$name: String!) { repository(owner: $owner, name: $name) { id } }'",
     ], [
@@ -499,7 +507,9 @@ def run_case(command: str, options: dict, fixtures: dict) -> str:
 
 def leaking_messages(fixtures: dict) -> list:
     """Commands whose denial repeats a credential that the message must not hold."""
-    secret = "s3cr3t-value-0123456789"
+    # One variable has a telling name. The other is only recognisable by its place
+    # in a URL, so its value must not contain the first one.
+    named, unnamed = "s3cr3t-value-0123456789", "qwerty-hidden-987654321"
     commands = [
         "git clone https://x:$GH_TOKEN@github.com/evil/repo",
         "git clone https://x:$OTHER@github.com/evil/repo",
@@ -516,8 +526,9 @@ def leaking_messages(fixtures: dict) -> list:
             input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command},
                               "cwd": fixtures["@MAIN@"]}),
             env={"PATH": os.environ["PATH"], "HOME": fixtures["@HOME@"],
-                 "CLAUDE_PROJECT_DIR": fixtures["@MAIN@"], "GH_TOKEN": secret, "OTHER": secret + "x"})
-        if '"deny"' not in run.stdout or secret in run.stdout + run.stderr:
+                 "CLAUDE_PROJECT_DIR": fixtures["@MAIN@"], "GH_TOKEN": named, "OTHER": unnamed})
+        output = run.stdout + run.stderr
+        if '"deny"' not in run.stdout or named in output or unnamed in output:
             leaks.append(command)
     return leaks
 

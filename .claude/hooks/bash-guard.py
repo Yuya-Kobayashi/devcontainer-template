@@ -124,10 +124,10 @@ class Command:
 class Parser:
     """Appends every simple command in `text` to `out`, substitutions included."""
 
-    # A command line with `for` loops is parsed once per value (see main), so that
-    # every value is checked and not only the first.
-    loop_pass = 0    # which value the loop variables take in this pass
-    loop_values = 1  # the most values that any loop lists
+    # A command line with `for` loops is parsed once per combination of values (see
+    # main). None leaves loop variables unresolved, like any unknown variable.
+    loop_pass: int | None = 0  # which combination to use
+    combinations = 1           # combinations of the loops seen so far in this pass
 
     def __init__(self, text: str, cwd: str, env: dict, out: list):
         self.s, self.i = text, 0
@@ -350,9 +350,11 @@ class Parser:
         elif cmd.name == "read":
             self.env = {**self.env, **{w: UNKNOWN for w in argv[1:] if w.isidentifier()}}
         elif cmd.name == "for" and argv[2:3] == ["in"] and len(argv) > 3:
-            values = argv[3:]
-            Parser.loop_values = max(Parser.loop_values, len(values))
-            self.env = {**self.env, argv[1]: values[min(Parser.loop_pass, len(values) - 1)]}
+            values, value = argv[3:], f"${argv[1]}"
+            if Parser.loop_pass is not None:
+                value = values[Parser.loop_pass // Parser.combinations % len(values)]
+            Parser.combinations *= len(values)
+            self.env = {**self.env, argv[1]: value}
         elif cmd.name in ("cd", "pushd") and "-" not in argv:
             target = next((w for w in argv[1:] if not w.startswith("-")), HOME)
             self.cwd = os.path.join(self.cwd, target)
@@ -478,6 +480,8 @@ def repo_owner(spec: str) -> str | None:
         url = GITHUB_URL.match(spec)
         return url[1] if url else spec
     parts = spec.strip("/").split("/")
+    if spec.startswith("$"):
+        return parts[0]  # an unset variable, which require_owner denies
     if len(parts) > 2 and "." in parts[0]:
         host = parts.pop(0)
         if host.lower() not in ("github.com", "www.github.com"):
@@ -517,9 +521,9 @@ def check_gh(cmd: Command) -> None:
     if ("help", "") in flags:
         return
     default_repo = {**os.environ, **cmd.env, **cmd.assigned}.get("GH_REPO", "")
-    if default_repo and group not in ("auth", "config"):
-        require_owner(f"`gh {group} {verb}` with GH_REPO={default_repo}", repo_owner(default_repo))
     if group == "api":
+        if re.search(r"\{owner\}|:owner\b", " ".join(cmd.argv)):
+            require_owner(f"`gh api` with GH_REPO={default_repo}", repo_owner(default_repo))
         check_gh_api(cmd)
         return
     if group == "auth" and (verb in ("token", "git-credential") or (
@@ -535,6 +539,8 @@ def check_gh(cmd: Command) -> None:
         named += [value for flag, value in flags if flag in ("s", "source")]
     elif group in ("issue", "pr") and words[2:3] and words[2].startswith("http"):
         named.append(words[2])
+    if not any(named) and group not in ("auth", "config"):
+        named = [default_repo]
     for value in named:
         for spec in value.split(","):
             if not re.search(r"\s", spec):
@@ -571,9 +577,11 @@ def check_gh_api(cmd: Command) -> None:
         if any(map(REPO_MUTATIONS.search, [code, *cmd.input_texts()])):
             deny("this GraphQL mutation can create, rename or archive a repository. "
                  "Use `gh repo edit` for other settings.")
+        query = re.sub(r'("(?:\\.|[^"\\])*")|#[^\n]*', lambda m: m[1] or " ", query)  # comments
         owners = re.findall(r'\brepository\s*\([^)]*?\bowner\s*:\s*"([^"]+)"', query)
-        owner_variables = re.findall(r"\brepository\s*\([^)]*?\bowner\s*:\s*\$(\w+)", query)
-        owners += [value for key, value in fields if key in owner_variables]
+        if re.search(r"\brepository\s*\(", query):
+            names = {"owner", *re.findall(r"\bowner\s*:\s*\$(\w+)", query)}
+            owners += [value for key, value in fields if key in names]
         for owner in owners:
             require_owner("this GraphQL query", owner)
         return
@@ -791,8 +799,11 @@ def main() -> None:
     PROJECT_DIR = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
 
     check_commands(text, cwd)
-    while Parser.loop_pass + 1 < min(Parser.loop_values, 100):
-        Parser.loop_pass += 1
+    combinations = Parser.combinations
+    # With too many to try, a rule that depends on a loop variable cannot tell what
+    # it stands for, and denies.
+    for loop_pass in range(1, combinations) if combinations <= 200 else [None]:
+        Parser.loop_pass, Parser.combinations = loop_pass, 1
         check_commands(text, cwd)
 
 
