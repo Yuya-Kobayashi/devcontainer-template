@@ -6,7 +6,6 @@
   },
   "bashOutputMaxChars": 10000,
   "permissions": {
-    "defaultMode": "bypassPermissions",
     "allow": [
       "WebFetch(domain:github.com)",
 
@@ -78,19 +77,25 @@
       "Bash(gh repo create*)",
       "Bash(gh repo fork*)",
 
-      "Read(/home/vscode/.claude/**)",
-      "Read(/home/vscode/.ssh/**)",
-      "Read(/home/vscode/.aws/**)",
-      "Read(/home/vscode/.config/gh/**)",
-      "Read(/home/vscode/.netrc)",
-      "Read(/etc/sudoers)",
-      "Read(/etc/sudoers.d/**)",
-      "Read(/etc/shadow)",
+      "Read(~/.claude/.credentials.json)",
+      "Read(~/.claude/.claude.json)",
+      "Read(~/.codex/auth.json)",
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.config/gh/**)",
+      "Read(~/.netrc)",
+      "Read(//etc/sudoers)",
+      "Read(//etc/sudoers.d/**)",
+      "Read(//etc/shadow)",
 
-      "Edit(/home/vscode/.claude/**)",
-      "Edit(/home/vscode/.ssh/**)",
-      "Edit(/home/vscode/.aws/**)",
-      "Edit(/etc/**)"
+      "Edit(~/.claude/.credentials.json)",
+      "Edit(~/.claude/.claude.json)",
+      "Edit(~/.codex/auth.json)",
+      "Edit(~/.ssh/**)",
+      "Edit(~/.aws/**)",
+      "Edit(~/.config/gh/**)",
+      "Edit(~/.netrc)",
+      "Edit(//etc/**)"
     ]
   },
   "hooks": {
@@ -100,7 +105,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/bash-guard.py\""
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/bash-guard.py\"",
+            "timeout": 30,
+            "onFailure": "block"
           }
         ]
       }

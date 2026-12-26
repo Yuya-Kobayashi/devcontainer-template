@@ -1,130 +1,48 @@
 #!/usr/bin/env python3
-"""PreToolUse Bash hook: defense-in-depth for bypassPermissions mode.
+"""PreToolUse hook: stop common mistakes in shell commands before they run.
 
-The egress firewall and locked-down sudoers in `.devcontainer/` are the primary
-controls. This hook adds policy-level checks that catch attempts before they
-reach the kernel:
+This prevents mistakes; it is not a security boundary, because it only sees the
+text of a command. The egress firewall and the scope of the GitHub token are the
+real limits. It checks:
 
-  1. `gh` / `git` commands targeting a repo whose *owner* is outside the allowed
-     set. Cross-repo work within your own account/orgs is allowed, but a repo
-     owned by someone else (an org or collaborator grant the token can reach) is
-     blocked, so a broad PAT can't be steered at an unrelated repo. The allowed
-     owners are the `origin` remote's owner plus anything in
-     $BASH_GUARD_ALLOWED_OWNERS (comma-separated). This is a namespace check, not
-     a security boundary — the PAT's scope is the real boundary; this just keeps
-     an auto-approved agent inside your own namespace. Also blocks the
-     irreversible `gh repo` subcommands (delete/transfer/archive/rename/fork) and
-     `gh repo create`, on any repo.
-  2. Any `sudo` invocation. sudoers permits exactly one command (the firewall
-     init) and only so the container lifecycle can run it; the agent never
-     should, so this hook denies sudo outright.
-  3. Reads of credential-bearing directories: ~/.claude, ~/.ssh, ~/.aws,
-     ~/.config/gh, ~/.netrc.
-  4. Branch-switching (`git checkout`/`git switch`) in the main checkout: the
-     main working tree must stay on `main`; branch work belongs in a worktree
-     under `.worktrees/` (see AGENTS.md -> "When to use a worktree").
+  1. GitHub scope. `gh` and `git` may only name repositories whose *owner* is
+     allowed: the owner of the `origin` remote (github.com only) plus
+     $BASH_GUARD_ALLOWED_OWNERS (comma-separated). If neither gives an owner,
+     every command that names a repository explicitly is denied.
+  2. Creating, deleting, transferring, renaming, archiving or forking a
+     repository, through `gh repo` or `gh api`, whoever owns it.
+  3. Printing the GitHub token (`gh auth token` and equivalents).
+  4. `sudo`, always.
+  5. Reading credential files (see CREDENTIALS).
+  6. Moving the main checkout off `main` with `git checkout`/`git switch`:
+     branch work belongs in a worktree (AGENTS.md -> "When to use a worktree").
 
-Output is the structured PreToolUse "deny" decision; the hook never raises.
+The command is split the way a shell would split it, so rules see real argument
+lists: quoting and line continuations do not hide a command, and text that is
+only data (a commit message, a here-document, a grep pattern) does not trigger
+a rule. Command substitutions, `bash -c`, `eval` and pipes into a shell are
+followed.
+
+A denial is printed as a PreToolUse decision with exit code 0. Any other failure
+exits non-zero, which blocks the command when the hook entry has
+`"onFailure": "block"`. For that reason this file must run on Python 3.9, the
+system version on macOS. It also runs from a root-owned copy outside the
+repository, so it finds the project through $CLAUDE_PROJECT_DIR and never
+through its own path.
 """
+from __future__ import annotations
 
+import fnmatch
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
-
-# Root of the main checkout. The hook is launched as
-# `python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/bash-guard.py"`, so the env var is
-# normally set; fall back to deriving it from this file's location.
-PROJECT_DIR = os.environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-)
-
-
-def _origin_owner():
-    """The owner (user/org) of the `origin` remote, lowercased, or None.
-
-    `https://github.com/owner/name` and `git@github.com:owner/name` both yield
-    `owner`. None when origin is absent or unparseable, in which case the owner
-    set may be empty and the checks below fall open (we can't tell what's
-    foreign — the firewall and PAT still apply)."""
-    try:
-        r = subprocess.run(
-            ["git", "-C", PROJECT_DIR, "remote", "get-url", "origin"],
-            capture_output=True, text=True, timeout=3,
-        )
-        if r.returncode != 0:
-            return None
-        url = r.stdout.strip().rstrip("/")
-        if url.endswith(".git"):
-            url = url[:-4]
-        m = re.search(r"[:/]([^/:]+)/[^/:]+$", url)
-        return m.group(1).lower() if m else None
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
-def _allowed_owners():
-    """Lowercased owner allowlist: the origin owner plus $BASH_GUARD_ALLOWED_OWNERS
-    (comma-separated). Empty => can't determine scope => checks fall open."""
-    owners = set()
-    origin = _origin_owner()
-    if origin:
-        owners.add(origin)
-    for part in os.environ.get("BASH_GUARD_ALLOWED_OWNERS", "").split(","):
-        part = part.strip().lower()
-        if part:
-            owners.add(part)
-    return owners
-
-
-#: Lazily-computed owner allowlist. `None` means "not resolved yet" (distinct from
-#: an empty set, which is a valid "couldn't determine scope" result). Resolved by
-#: `allowed_owners()` only when a gh/git command is actually seen, so the local
-#: `git remote get-url origin` in `_origin_owner` never runs for the common case
-#: (ls, cat, …) — the hook fires on *every* Bash call, but only git work pays it.
-_ALLOWED_OWNERS = None
-
-
-def allowed_owners():
-    """The owner allowlist, computed once per hook process and cached."""
-    global _ALLOWED_OWNERS
-    if _ALLOWED_OWNERS is None:
-        _ALLOWED_OWNERS = _allowed_owners()
-    return _ALLOWED_OWNERS
-
+from urllib.parse import unquote
 
 HOME = os.path.expanduser("~")
-SENSITIVE_PATHS = [
-    f"{HOME}/.claude",
-    f"{HOME}/.ssh",
-    f"{HOME}/.aws",
-    f"{HOME}/.config/gh",
-    f"{HOME}/.netrc",
-    "/etc/sudoers",
-    "/etc/sudoers.d",
-    "/etc/shadow",
-]
-
-READ_COMMANDS = (
-    "cat", "less", "more", "head", "tail", "bat", "view",
-    "cp", "mv", "rsync", "scp", "tar", "zip",
-    "grep", "rg", "ag", "ack",
-    "find", "fd", "fdfind", "ls",
-    "xxd", "hexdump", "od", "strings",
-    "openssl",
-    # stream editors / formatters that will just as readily dump a file's bytes
-    "sed", "awk", "gawk", "mawk", "nawk",
-    "dd", "nl", "tac", "cut", "paste", "tee", "base64", "zcat",
-)
-
-# Leading `git` global options that can sit between `git` and a subcommand:
-# `-c name=value`, `-C <dir>`, and any `--long[=value]`. Anchoring a matcher on
-# the subcommand alone lets `git -c k=v checkout`/`git -c k=v clone <url>` slip
-# past, so the subcommand matchers below skip this prefix first.
-_GIT_GLOBAL_OPTS = r"(?:(?:-[cC]\s+\S+|--\S+)\s+)*"
-# Same, but excluding `-C` so a separate matcher can still *capture* the `-C <dir>`.
-_GIT_GLOBAL_OPTS_NO_C = r"(?:(?:-c\s+\S+|--\S+)\s+)*"
+PROJECT_DIR = ""  # set in main()
 
 
 def deny(reason: str) -> None:
@@ -132,335 +50,724 @@ def deny(reason: str) -> None:
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
+            "permissionDecisionReason": f"bash-guard: {reason}",
         }
     }))
     sys.exit(0)
 
 
-def is_placeholder_repo(repo: str) -> bool:
-    """gh expands the `:owner`/`:repo` (and `{owner}`/`{repo}`) placeholders to
-    the *current* repository, so `gh api repos/:owner/:repo/...` targets this
-    repo, not a foreign one — never block it."""
-    return ":" in repo or "{" in repo
+# --- Splitting a command line into simple commands ---------------------------
+
+# Stands for text that only the shell can produce, such as `$(...)`.
+UNKNOWN = "\ufffc"
+
+ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)\+?=(.*)", re.S)
+VARIABLE = re.compile(r"\$(?:(\w+)|\{(\w+)\})")
+REDIRECT = re.compile(r"<<<|<<-?|<\(|>\(|&>>?|<&|<>|>>|>&|>\||[<>]")
+TILDE = re.compile(r"~[\w.-]*")
+PLAIN = re.compile(r"[^ \t\n\\'\"`$;&|<>()~]+")
+PLAIN_QUOTED = re.compile(r"[^\"\\$`]+")
+KEYWORDS = {"if", "then", "elif", "else", "fi", "while", "until", "do", "done",
+            "esac", "coproc", "!", "{", "}"}
+# Commands that run another command: (options that take a value, number of
+# arguments before the command).
+WRAPPERS = {
+    "builtin": ("", 0), "command": ("", 0), "env": ("uC", 0), "exec": ("a", 0),
+    "nice": ("n", 0), "nohup": ("", 0), "setsid": ("", 0), "stdbuf": ("ioe", 0),
+    "time": ("fo", 0), "timeout": ("ks", 1), "xargs": ("adEIJLnPRSs", 0),
+}
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+FINDERS = {"find", "fd", "fdfind"}
+EXEC_FLAGS = {"-exec", "-execdir", "-ok", "-okdir", "-x", "-X", "--exec",
+              "--exec-batch"}
 
 
-def owner_allowed(owner: str | None) -> bool:
-    """True when `owner` is in the allowlist. Falls open when the owner can't be
-    determined or the allowlist is empty (origin unknown) — the firewall and PAT
-    scope are the backstops; this check only narrows the GitHub namespace."""
-    owners = allowed_owners()
-    if not owners or owner is None:
-        return True
-    return owner.lower() in owners
+class Command:
+    """One simple command with quotes and known variables resolved."""
+
+    def __init__(self, cwd: str, env: dict, piped_from: Command | None = None):
+        self.cwd, self.env, self.piped_from = cwd, env, piped_from
+        self.words: list[str] = []      # every word, wrappers included
+        self.argv: list[str] = []       # the command that runs in the end
+        self.assigned: dict = {}        # NAME=value prefixes
+        self.redirects: list[str] = []  # files named by `<` and `>`
+        self.stdin: list[str] = []      # here-documents and here-strings
+
+    @property
+    def name(self) -> str:
+        return os.path.basename(self.argv[0]) if self.argv else ""
+
+    def input_texts(self) -> list[str]:
+        """Text this command reads on stdin, as far as the command line shows."""
+        texts = list(self.stdin)
+        source = self.piped_from
+        while source:
+            if source.name in ("echo", "printf"):
+                texts.append(" ".join(source.argv[1:]).replace("\\n", "\n"))
+            texts += source.stdin
+            source = source.piped_from
+        return texts
 
 
-def _owner_of_url(url: str) -> str | None:
-    """The owner segment of a GitHub URL, or None if it isn't a GitHub URL we can
-    parse (non-GitHub hosts are left to the firewall)."""
-    url = url.strip("'\"").rstrip("/")
-    if url.endswith(".git"):
-        url = url[:-4]
-    m = re.search(r"github\.com[:/]([^/:]+)/[^/:\s]+$", url, re.IGNORECASE)
-    return m.group(1) if m else None
+class Parser:
+    """Appends every simple command in `text` to `out`, substitutions included."""
 
+    def __init__(self, text: str, cwd: str, env: dict, out: list):
+        self.s, self.i = text, 0
+        self.cwd, self.env, self.out = cwd, env, out
+        self.heredocs: list = []  # announced on this line, body still to come
 
-def _deny_owner(what: str, owner: str) -> None:
-    allowed = ", ".join(sorted(allowed_owners())) or "(none detected)"
-    deny(f"Blocked {what}: owner {owner!r} is outside the allowed set "
-         f"[{allowed}]. Add it via $BASH_GUARD_ALLOWED_OWNERS if it's yours.")
+    def parse(self, closer: str = "") -> None:
+        """Read commands up to `closer`, or to the end of the text."""
+        s = self.s
+        cmd = Command(self.cwd, self.env)
 
+        def finish(piped: bool = False) -> None:
+            nonlocal cmd
+            if cmd.words or cmd.redirects or cmd.stdin or piped:
+                self.close(cmd)
+                last = self.out[-1] if piped and self.out else None
+                cmd = Command(self.cwd, self.env, last)
 
-def check_github_scope(cmd: str) -> None:
-    """Keep `gh`/`git` inside the allowed owner namespace, and block irreversible
-    `gh repo` actions on any repo. See the module docstring (item 1)."""
-    if not re.search(r"(?:^|[\s;&|`(])(?:gh|git)\b", cmd):
-        return
+        while self.i < len(s):
+            c = s[self.i]
+            if c in " \t":
+                self.i += 1
+            elif s.startswith("\\\n", self.i):
+                self.i += 2
+            elif c == "\n":
+                self.i += 1
+                self.read_heredocs()
+                finish()
+            elif c == "#":
+                end = s.find("\n", self.i)
+                self.i = len(s) if end < 0 else end
+            elif c == ";":
+                self.i += 1
+                finish()
+            elif c == "|":
+                double = s.startswith("||", self.i)
+                self.i += 2 if double or s.startswith("|&", self.i) else 1
+                finish(piped=not double)
+            elif c == "&" and not s.startswith("&>", self.i):
+                self.i += 1
+                finish()
+            elif c == "(":
+                finish()
+                self.i += 1
+                self.subshell()
+            elif c == ")":
+                self.i += 1
+                finish()
+                if closer:
+                    return
+            elif c in "<>&":
+                self.redirect(cmd)
+            else:
+                word, quoted = self.word()
+                fd = word.isdigit() and not quoted and s[self.i:self.i + 1] in ("<", ">")
+                if not fd:
+                    cmd.words.append(word)
+        finish()
 
-    # gh --repo / -R owner/name
-    for m in re.finditer(r"(?:--repo|-R)(?:\s+|=)['\"]?([^\s'\"]+)", cmd):
-        repo = m.group(1)
-        if is_placeholder_repo(repo):
-            continue
-        owner = repo.split("/", 1)[0] if "/" in repo else None
-        if owner and not owner_allowed(owner):
-            _deny_owner(f"gh --repo {repo}", owner)
+    def subshell(self) -> None:
+        """Parse up to `)`; `cd` and assignments inside do not leak out."""
+        cwd, env = self.cwd, self.env
+        self.parse(")")
+        self.cwd, self.env = cwd, env
 
-    # gh api repos/owner/name
-    for m in re.finditer(
-        r"\bgh\s+api\s+(?:[^\s]+\s+)*['\"]?/?repos/([^/'\"\s]+/[^/'\"\s]+)",
-        cmd,
-    ):
-        repo = m.group(1)
-        if is_placeholder_repo(repo):
-            continue
-        owner = repo.split("/", 1)[0]
-        if not owner_allowed(owner):
-            _deny_owner(f"gh api repos/{repo}", owner)
+    def nested(self, text: str) -> Parser:
+        return Parser(text, self.cwd, self.env, self.out)
 
-    if re.search(r"\bgh\s+repo\s+(delete|transfer|archive|rename|fork)\b", cmd):
-        deny("Blocked destructive gh repo subcommand (delete/transfer/archive/rename/fork).")
-
-    if re.search(r"\bgh\s+repo\s+create\b", cmd):
-        deny("Blocked gh repo create: this project should not create new GitHub repos.")
-
-    # git remote add/set-url <name> <url>
-    for m in re.finditer(
-        r"\bgit\s+(?:-C\s+\S+\s+)?remote\s+(?:add|set-url)\s+(?:--\S+\s+)*\S+\s+(\S+)",
-        cmd,
-    ):
-        owner = _owner_of_url(m.group(1))
-        if owner and not owner_allowed(owner):
-            _deny_owner(f"git remote add/set-url to {m.group(1)}", owner)
-
-    # push / clone / fetch / pull aimed at a GitHub URL outside the namespace. A
-    # remote *name* (`origin`) or local path is fine; only URL-looking tokens are
-    # checked. Scan the *whole* git invocation, not just post-subcommand args, so
-    # a URL injected via a leading config override is inspected too — whether in
-    # the value (`-c remote.origin.url=<url> fetch origin`) or the key
-    # (`-c url.<url>.insteadOf=x pull`).
-    for m in re.finditer(r"\bgit\b([^|;&\n]*)", cmd):
-        body = m.group(1)
-        sub = re.search(r"\b(push|clone|fetch|pull)\b", body)
-        if not sub:
-            continue
-        for token in body.split():
-            cand = token.strip("'\"")
-            looks_like_url = "://" in cand or (cand.count(":") and "@" in cand and "github" in cand.lower())
-            if not looks_like_url:
-                continue
-            owner = _owner_of_url(cand)
-            if owner and not owner_allowed(owner):
-                _deny_owner(f"git {sub.group(1)} to {cand}", owner)
-
-
-def check_sudo(cmd: str) -> None:
-    # Deny *all* sudo from the agent's Bash tool. sudoers permits exactly one
-    # command — /usr/local/bin/devc-init-firewall.sh — and only so the container
-    # lifecycle (postStartCommand / post-create.sh, which do not go through this
-    # hook) can run it. The agent must not: re-running even the firewall init
-    # briefly flushes the iptables OUTPUT chain to ACCEPT (full, unrestricted
-    # egress) before re-locking it, and that primitive must not be reachable
-    # from an auto-approved tool call. Firewall reinit is a lifecycle / human
-    # action (run it from your own shell, or rebuild the container).
-    #
-    # Match `sudo` as a command (not part of another word like "pseudo"). The
-    # optional `(?:\S*/)?` catches a path-qualified invocation (`/usr/bin/sudo`,
-    # `./sudo`) — sudoers gates the binary by what it runs regardless of how it's
-    # named, so the policy check must too.
-    for m in re.finditer(
-        r"(?:^|[\s;&|`(])(?:\S*/)?sudo\b((?:\s+-[A-Za-z]+)*)\s+(\S+)", cmd):
-        deny(
-            f"Blocked sudo {m.group(2)}: sudo is denied from the agent's Bash "
-            "tool. The firewall init (the only command sudoers permits) is run "
-            "by the container lifecycle or a human, not auto-approved tooling."
-        )
-
-
-def check_sensitive_reads(cmd: str) -> None:
-    tokens = re.findall(r"[^\s'\"`;|&()<>]+", cmd)
-    if not tokens:
-        return
-
-    # Only run the path check if the command line invokes one of the read tools.
-    invokes_read = any(
-        re.search(rf"(?:^|[\s;&|`(]){re.escape(name)}\b", cmd)
-        for name in READ_COMMANDS
-    )
-    if not invokes_read:
-        # A scripting interpreter can read any file — not only via `-c`/`-e`, but
-        # also a here-doc, `-` (stdin), or a script path (e.g.
-        # `python3 - <<'PY' ... open("~/.ssh/id_rsa") ... PY`). Gating on `-[ce]`
-        # let the here-doc/stdin form slip the credential check entirely, so treat
-        # *any* interpreter invocation as a read vector. This only widens which
-        # commands get scanned; the loop below still denies solely on a
-        # sensitive-path token, so plain `python3 foo.py` stays allowed.
-        if not re.search(r"\b(?:python3?|perl|ruby|node)\b", cmd):
+    def redirect(self, cmd: Command) -> None:
+        s = self.s
+        op = REDIRECT.match(s, self.i).group()
+        self.i += len(op)
+        if op in ("<(", ">("):
+            self.subshell()
+            cmd.words.append(UNKNOWN)
             return
+        while s[self.i:self.i + 1] in (" ", "\t"):
+            self.i += 1
+        word, quoted = self.word()
+        if op in ("<<", "<<-"):
+            self.heredocs.append((cmd, word, quoted, op == "<<-"))
+        elif op == "<<<":
+            cmd.stdin.append(word)
+            cmd.words.append(word)
+        elif word and not (op.endswith("&") and (word.isdigit() or word == "-")):
+            cmd.redirects.append(word)
 
-    for tok in tokens:
-        # Strip leading redirections / option-value prefixes like --file=...
-        if "=" in tok:
-            tok = tok.split("=", 1)[1]
-        unquoted = tok.strip("'\"")
-        # A `$VAR` / `${VAR}` (e.g. `$HOME/.ssh`, `$CLAUDE_CONFIG_DIR/.claude.json`)
-        # the shell would expand to a credential dir must be checked too, not
-        # skipped as "not absolute". expandvars runs before expanduser (shell order).
-        if not unquoted.startswith(("/", "~", "$")):
-            continue
-        expanded = os.path.expanduser(os.path.expandvars(unquoted))
-        if not expanded.startswith("/"):
-            continue  # unresolved $VAR or relative — nothing to compare
-        for sp in SENSITIVE_PATHS:
-            if expanded == sp or expanded.startswith(sp + "/"):
-                deny(f"Blocked access to sensitive path {expanded}.")
+    def read_heredocs(self) -> None:
+        for cmd, delimiter, quoted, strip_tabs in self.heredocs:
+            start, lines = self.i, []
+            while self.i < len(self.s):
+                end = self.s.find("\n", self.i)
+                end = len(self.s) if end < 0 else end
+                line = self.s[self.i:end]
+                self.i = min(end + 1, len(self.s))
+                if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                    body = "\n".join(lines)
+                    cmd.stdin.append(body if quoted else self.nested(body).quoted_text(""))
+                    break
+                lines.append(line)
+            else:
+                # No end marker, or `<<` was a shift in `$((1<<2))`: check the
+                # lines as commands.
+                self.i = start
+        self.heredocs = []
+
+    def word(self) -> tuple[str, bool]:
+        """The next word, and whether any of it was quoted."""
+        s, out, quoted = self.s, [], False
+        while self.i < len(s):
+            c = s[self.i]
+            if c in " \t\n;&|<>()":
+                break
+            if c == "\\":
+                if s[self.i + 1:self.i + 2] != "\n":
+                    out.append(s[self.i + 1:self.i + 2])
+                    quoted = True
+                self.i += 2
+            elif c == "'":
+                end = s.find("'", self.i + 1)
+                end = len(s) if end < 0 else end
+                out.append(s[self.i + 1:end])
+                self.i, quoted = end + 1, True
+            elif c == '"':
+                self.i += 1
+                out.append(self.quoted_text('"'))
+                quoted = True
+            elif c == "$" and s.startswith("$'", self.i):
+                end = self.i + 2
+                while end < len(s) and s[end] != "'":
+                    end += 2 if s[end] == "\\" else 1
+                text = s[self.i + 2:end]
+                out.append(re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m[1], m[1]), text))
+                self.i, quoted = end + 1, True
+            elif c in "$`":
+                out.append(self.expansion())
+            elif c == "~":
+                tilde = TILDE.match(s, self.i).group()
+                at_start = not out or out[-1].endswith(("=", ":", "@"))
+                out.append(os.path.expanduser(tilde) if at_start else tilde)
+                self.i += len(tilde)
+            else:
+                plain = PLAIN.match(s, self.i).group()
+                out.append(plain)
+                self.i += len(plain)
+        return "".join(out), quoted
+
+    def quoted_text(self, closer: str) -> str:
+        """Text up to `closer` (or the end), expanded as in double quotes."""
+        s, out = self.s, []
+        while self.i < len(s):
+            c = s[self.i]
+            if c == '"':
+                self.i += 1
+                if closer:
+                    break
+                out.append(c)
+            elif c == "\\":
+                following = s[self.i + 1:self.i + 2]
+                if following != "\n":
+                    out.append(following if following in '$`"\\' else c + following)
+                self.i += 2
+            elif c in "$`":
+                out.append(self.expansion())
+            else:
+                plain = PLAIN_QUOTED.match(s, self.i).group()
+                out.append(plain)
+                self.i += len(plain)
+        return "".join(out)
+
+    def expansion(self) -> str:
+        """Resolve the `$` or backtick at the current position."""
+        s, start = self.s, self.i
+        if s[start] == "`":
+            end = start + 1
+            while end < len(s) and s[end] != "`":
+                end += 2 if s[end] == "\\" else 1
+            self.i = end + 1
+            self.nested(re.sub(r"\\([\\`$])", r"\1", s[start + 1:end])).parse()
+            return UNKNOWN
+        if s.startswith("$(", start):
+            self.i = start + 2
+            self.subshell()
+            return UNKNOWN
+        variable = VARIABLE.match(s, start)
+        if variable:
+            self.i = variable.end()
+            name = variable[1] or variable[2]
+            return self.env.get(name, os.environ.get(name, f"${name}"))
+        self.i += 1
+        return "" if s.startswith('$"', start) else "$"
+
+    def close(self, cmd: Command) -> None:
+        """Work out what `cmd` runs and what it changes for later commands."""
+        argv = list(cmd.words)
+        if argv[:1] == ["function"]:
+            argv = argv[2:]
+        while argv and (argv[0] in KEYWORDS or ASSIGNMENT.match(argv[0])):
+            assignment = ASSIGNMENT.match(argv.pop(0))
+            if assignment:
+                cmd.assigned[assignment[1]] = assignment[2]
+        if not argv:
+            self.env = {**self.env, **cmd.assigned}
+        while argv and os.path.basename(argv[0]) in WRAPPERS:
+            name = os.path.basename(argv[0])
+            if name == "command" and argv[1:2] in (["-v"], ["-V"]):
+                break  # only looks the command up
+            with_value, skip = WRAPPERS[name]
+            i = 1
+            while i < len(argv) and (argv[i].startswith("-") or ASSIGNMENT.match(argv[i])):
+                assignment = ASSIGNMENT.match(argv[i])
+                if assignment:
+                    cmd.assigned[assignment[1]] = assignment[2]
+                i += 2 if len(argv[i]) == 2 and argv[i][1] in with_value else 1
+            argv = argv[i + skip:]
+        cmd.argv = argv
+        if cmd.name in ("export", "declare", "local", "readonly", "typeset"):
+            found = [ASSIGNMENT.match(word) for word in argv[1:]]
+            self.env = {**self.env, **{m[1]: m[2] for m in found if m}}
+        elif cmd.name == "read":
+            self.env = {**self.env, **{w: UNKNOWN for w in argv[1:] if w.isidentifier()}}
+        elif cmd.name == "for" and argv[2:3] == ["in"] and len(argv) > 3:
+            self.env = {**self.env, argv[1]: argv[3]}
+        elif cmd.name in ("cd", "pushd") and "-" not in argv:
+            target = next((w for w in argv[1:] if not w.startswith("-")), HOME)
+            self.cwd = os.path.join(self.cwd, target)
+        if cmd.words or cmd.redirects or cmd.stdin:
+            self.out.append(cmd)
 
 
-# --- Worktree discipline -----------------------------------------------------
-#
-# The main checkout (PROJECT_DIR) must always stay on `main`. All branch work
-# happens in a worktree under `.worktrees/`. This blocks `git checkout`/`git
-# switch` that would move the *main* working tree's HEAD onto another branch.
-# Allowed in the main checkout: returning to `main`, and path restores
-# (`git checkout -- <file>`). Branch ops inside a `.worktrees/` tree are fine.
+def shell_script(cmd: Command) -> list[str]:
+    """The command text a shell runs: `-c TEXT`, or stdin when no file is named."""
+    args, has_c = iter(cmd.argv[1:]), False
+    for arg in args:
+        if arg[:1] in ("-", "+") and len(arg) > 1:
+            has_c = has_c or bool(re.match(r"-[A-Za-z]*c", arg))
+            if re.match(r"[-+][A-Za-z]*[oO]$", arg):
+                next(args, None)  # `-o pipefail`
+        else:
+            return [arg] if has_c else []
+    return cmd.input_texts()
 
-# A checkout/switch invocation: any leading global options, the subcommand, then
-# its args up to the next command separator.
-_BRANCHY = re.compile(rf"\bgit\s+{_GIT_GLOBAL_OPTS}(checkout|switch)\b([^&|;\n]*)")
 
+def parse_commands(text: str, cwd: str) -> list[Command]:
+    commands: list[Command] = []
+    Parser(text, cwd, {}, commands).parse()
+    for cmd in commands:  # grows while it is walked
+        if cmd.name in SHELLS:
+            scripts = shell_script(cmd)
+        elif cmd.name == "eval":
+            scripts = [" ".join(cmd.argv[1:])]
+        else:
+            scripts = []
+        for script in scripts:
+            Parser(script, cmd.cwd, cmd.env, commands).parse()
+        if cmd.name in FINDERS:
+            for i, word in enumerate(cmd.argv):
+                if word in EXEC_FLAGS:
+                    inner = Command(cmd.cwd, cmd.env)
+                    for part in cmd.argv[i + 1:]:
+                        if part in (";", "+"):
+                            break
+                        inner.words.append(part)
+                    Parser("", cmd.cwd, cmd.env, commands).close(inner)
+    return commands
+
+
+# --- GitHub ------------------------------------------------------------------
+
+# A github.com repository URL (https, ssh or scp style), anchored at the start.
+GITHUB_URL = re.compile(
+    r"(?:(?:https?|git|ssh|git\+ssh)://(?:[^/@]*@)?(?:www\.|ssh\.)?github\.com(?::\d+)?/+"
+    r"|(?:[^/@:]+@)?(?:ssh\.)?github\.com:/*)([^/\s:@]+)/[^/\s]+", re.I)
+# The owner in any github.com URL inside a git argument, for example in
+# `-c url.<url>.insteadOf=x`.
+GITHUB_OWNER_IN_WORD = re.compile(
+    r"(?<![\w.-])(?:www\.|ssh\.)?github\.com(?::\d+/|[:/])/*([^/\s:@]+)/", re.I)
+
+BLOCKED_REPO_VERBS = {"archive", "create", "delete", "fork", "new", "rename", "transfer"}
+# `gh` subcommands whose first argument is a repository.
+REPO_ARGUMENT = {("repo", verb) for verb in
+                 ("clone", "edit", "set-default", "sync", "unarchive", "view")}
+REPO_ARGUMENT |= {(group, "install") for group in ("extension", "extensions", "ext")}
+
+# Options that take a value, so that the value is not read as an argument. The
+# short ones are limited to those that are not also a common switch.
+GH_SHORT, GH_LONG = "BFHLRSXblqt", {
+    "add-topic", "base", "body", "body-file", "branch", "comment", "default-branch",
+    "description", "head", "homepage", "jq", "json", "label", "limit", "method",
+    "milestone", "pin", "remove-topic", "repo", "search", "source", "state",
+    "template", "title", "upstream-remote-name", "visibility"}
+API_SHORT, API_LONG = "FHXfpqt", {
+    "cache", "field", "header", "hostname", "input", "jq", "method", "preview",
+    "raw-field", "template"}
+
+REPO_MUTATIONS = re.compile(
+    r"\b(?:create|cloneTemplate|delete|transfer|archive|fork|update)Repository\s*\(")
+
+_allowed_owners: set | None = None
+
+
+def allowed_owners() -> set:
+    """Lowercase owners that commands may name. Resolved once, on first use."""
+    global _allowed_owners
+    if _allowed_owners is None:
+        extra = os.environ.get("BASH_GUARD_ALLOWED_OWNERS", "").split(",")
+        _allowed_owners = {owner.strip().lower() for owner in extra if owner.strip()}
+        origin = GITHUB_URL.match(git_output(PROJECT_DIR, "remote", "get-url", "origin"))
+        if origin:
+            _allowed_owners.add(origin[1].lower())
+    return _allowed_owners
+
+
+def git_output(directory: str, *args: str) -> str:
+    """Output of a local git command, or "" when it fails."""
+    try:
+        run = subprocess.run(["git", "-C", directory, *args], capture_output=True,
+                             text=True, timeout=5)
+        return run.stdout.strip() if run.returncode == 0 else ""
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+
+
+def require_owner(what: str, owner: str | None) -> None:
+    """Deny unless `owner` is allowed. None, a placeholder for the current
+    repository (`{owner}`, `:owner`) and command output are left alone."""
+    if not owner or owner[0] in ":{" or UNKNOWN in owner:
+        return
+    if owner.lower() in allowed_owners():
+        return
+    if not allowed_owners():
+        deny(f"{what} names a repository, but no owner is allowed: `origin` is not a "
+             "github.com remote. Set $BASH_GUARD_ALLOWED_OWNERS.")
+    if owner.startswith("$"):
+        deny(f"{what}: cannot tell who owns the repository because {owner} is not set "
+             "here. Write the owner out, or use {owner}/{repo} with `gh api`.")
+    deny(f"{what}: owner {owner!r} is not in the allowed set "
+         f"[{', '.join(sorted(allowed_owners()))}]. If it is yours, add it to "
+         "$BASH_GUARD_ALLOWED_OWNERS.")
+
+
+def repo_owner(spec: str) -> str | None:
+    """The owner in `[HOST/]OWNER/REPO` or a repository URL; None if there is none.
+    For a host other than github.com it returns the host, which is never allowed."""
+    if "://" in spec or re.match(r"[^/]*@", spec):
+        url = GITHUB_URL.match(spec)
+        return url[1] if url else spec
+    parts = spec.strip("/").split("/")
+    if len(parts) > 2 and "." in parts[0]:
+        host = parts.pop(0)
+        if host.lower() not in ("github.com", "www.github.com"):
+            return host
+    return parts[0] if len(parts) > 1 else None
+
+
+def split_flags(args: list, short: str, long: set) -> tuple[list, list]:
+    """Split arguments as gh's flag parser does: (arguments, [(flag, value)]).
+    `short` and `long` name the flags that take a value."""
+    words, flags, rest = [], [], iter(args)
+    for arg in rest:
+        if arg == "--":
+            words += rest
+        elif arg.startswith("--"):
+            name, equals, value = arg[2:].partition("=")
+            if not equals and name in long:
+                value = next(rest, "")
+            flags.append((name, value))
+        elif arg.startswith("-") and len(arg) > 1:
+            for i, letter in enumerate(arg[1:], 2):
+                if letter in short:
+                    value = arg[i + 1:] if arg[i:i + 1] == "=" else arg[i:]
+                    flags.append((letter, value or next(rest, "")))
+                    break
+                flags.append((letter, ""))
+        else:
+            words.append(arg)
+    return words, flags
+
+
+def check_gh(cmd: Command) -> None:
+    words, flags = split_flags(cmd.argv[1:], GH_SHORT, GH_LONG)
+    group, verb = (words + ["", ""])[:2]
+    if group == "repo":
+        words, flags = split_flags(cmd.argv[1:], GH_SHORT + "dhsu", GH_LONG)
+    if ("help", "") in flags:
+        return
+    if group == "api":
+        check_gh_api(cmd)
+        return
+    if group == "auth" and (verb in ("token", "git-credential") or (
+            verb == "status" and {"t", "show-token"} & {flag for flag, _ in flags})):
+        deny("this prints the GitHub token. Use `gh auth status` to check the login.")
+    if group == "repo" and verb in BLOCKED_REPO_VERBS:
+        deny(f"`gh repo {verb}` is blocked: creating, deleting, transferring, renaming, "
+             "archiving and forking repositories is left to the user.")
+
+    named = [value for flag, value in flags if flag in ("R", "repo")]
+    named.append(cmd.assigned.get("GH_REPO") or cmd.env.get("GH_REPO") or "")
+    if (group, verb) in REPO_ARGUMENT:
+        named += words[2:3]
+        named += [value for flag, value in flags if flag in ("s", "source")]
+    elif group in ("issue", "pr") and words[2:3] and words[2].startswith("http"):
+        named.append(words[2])
+    for value in named:
+        for spec in value.split(","):
+            if not re.search(r"\s", spec):
+                require_owner(f"`gh {group} {verb}` on {spec}", repo_owner(spec))
+
+
+def check_gh_api(cmd: Command) -> None:
+    words, flags = split_flags(cmd.argv[1:], API_SHORT, API_LONG)
+    fields = [value.partition("=")[::2] for flag, value in flags
+              if flag in ("f", "F", "field", "raw-field")]
+    body = any(flag == "input" for flag, _ in flags)
+    methods = [value.upper() for flag, value in flags if flag in ("X", "method")]
+    method = methods[-1] if methods else "POST" if fields or body else "GET"
+
+    endpoint = next(iter(words[words.index("api") + 1:]), "") if "api" in words else ""
+    endpoint = re.sub(r"^https?://[^/]+", "", endpoint, flags=re.I)
+    path = posixpath.normpath("/" + unquote(re.split(r"[?#]", endpoint)[0]))
+    parts = [part for part in path.split("/") if part]
+    kind = parts[0].lower() if parts else ""
+
+    if kind == "graphql":
+        query = " ".join(value for key, value in fields if key == "query")
+        code = re.sub(r'"(?:\\.|[^"\\])*"', '""', query)
+        if any(map(REPO_MUTATIONS.search, [code, *cmd.input_texts()])):
+            deny("this GraphQL mutation can create, rename or archive a repository. "
+                 "Use `gh repo edit` for other settings.")
+        owners = re.findall(r'\brepository\s*\([^)]*?\bowner\s*:\s*"([^"]+)"', query)
+        if re.search(r"\brepository\s*\(", query):
+            owners += [value for key, value in fields if key == "owner"]
+        for owner in owners:
+            require_owner("this GraphQL query", owner)
+        return
+
+    if kind == "repos" and len(parts) > 1:
+        require_owner(f"`gh api {'/'.join(parts[:3])}`", parts[1])
+    if method in ("GET", "HEAD"):
+        return
+    if parts[:2] == ["user", "repos"] or (kind == "orgs" and parts[2:] == ["repos"]):
+        deny("creating repositories is left to the user.")
+    if kind not in ("repos", "repositories"):
+        return
+    # One segment may stand for "owner/repo" when it comes from a variable or a
+    # command; then `repos/X/labels` is a collection and not a repository.
+    combined = len(parts) == 3 and (UNKNOWN in parts[1] or parts[1].startswith("$"))
+    is_repo = len(parts) <= (3 if kind == "repos" else 2)
+    if len(parts) <= 4 and parts[-1] in ("transfer", "forks", "generate"):
+        deny(f"`{parts[-1]}` through `gh api` is blocked: transferring, forking and "
+             "creating repositories is left to the user.")
+    if is_repo and method not in ("POST", "PATCH", "PUT"):
+        deny("deleting repositories is left to the user.")
+    if is_repo and not (combined and method != "PATCH"):
+        changes = {key for key, value in fields if key != "archived" or value != "false"}
+        if body or changes & {"name", "archived"}:
+            deny("this can rename or archive the repository, which is left to the user. "
+                 "Pass other settings one by one with -f/-F, or use `gh repo edit`.")
+
+
+# --- git ---------------------------------------------------------------------
+
+GIT_VALUE_OPTIONS = {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env"}
+URL_COMMANDS = {"clone", "config", "fetch", "ls-remote", "pull", "push", "remote", "submodule"}
 WORKTREE_HINT = (
-    "do branch work in a worktree instead:\n"
+    "The main checkout stays on main; do branch work in a worktree:\n"
     "  git worktree add .worktrees/<project>/<slug> -b <project>/<slug> main\n"
     "  cd .worktrees/<project>/<slug>\n"
-    "See AGENTS.md -> 'When to use a worktree'. "
-    "(`git checkout main` to return the main checkout to main is allowed.)"
-)
+    "See AGENTS.md -> 'When to use a worktree'.")
 
 
-def _resolve_against(base: str, path: str) -> str:
-    path = path.strip("'\"")
-    return path if os.path.isabs(path) else os.path.join(base or PROJECT_DIR, path)
+def check_git(cmd: Command) -> None:
+    args, tree, i = cmd.argv[1:], cmd.cwd, 0
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] == "-C" and i + 1 < len(args):
+            tree = os.path.join(tree, args[i + 1])
+        i += 2 if args[i] in GIT_VALUE_OPTIONS else 1
+    sub, rest = (args[i] if i < len(args) else ""), args[i + 1:]
+
+    if sub in URL_COMMANDS:
+        # All arguments, because `-c` can carry a URL too. A remote name, a local
+        # path or another host is not checked.
+        for word in args:
+            for owner in GITHUB_OWNER_IN_WORD.findall(word):
+                require_owner(f"`git {sub}` with {word}", owner)
+    if sub in ("checkout", "switch") and is_main_checkout(tree):
+        check_branch_change(sub, rest, tree)
 
 
-def _worktree_root(path: str) -> str | None:
-    """The git worktree top-level containing `path`, or None if it can't be
-    resolved (path missing, not a repo, git unavailable)."""
-    try:
-        r = subprocess.run(
-            ["git", "-C", path, "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, timeout=3,
-        )
-        if r.returncode == 0:
-            return r.stdout.strip() or None
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return None
+def common_git_dir(directory: str) -> tuple[str, str]:
+    """(git dir, git dir shared by all worktrees) for `directory`, or ("", "")."""
+    lines = git_output(directory, "rev-parse", "--git-dir", "--git-common-dir").splitlines()
+    if len(lines) != 2:
+        return "", ""
+    own, shared = (os.path.realpath(os.path.join(directory, line)) for line in lines)
+    return own, shared
 
 
-def _is_main_checkout(path: str) -> bool:
-    """True when `path` belongs to the main checkout (PROJECT_DIR).
-
-    Compares the containing *worktree root*, not the path itself: a `git
-    checkout` run from any subdirectory of the main checkout (e.g. `.claude/`)
-    still moves the main worktree's HEAD, so the guard must apply there too.
-    Paths inside a `.worktrees/<branch>` tree resolve to that worktree's root
-    (≠ PROJECT_DIR) and are correctly left alone. Falls back to an exact path
-    match when the root can't be resolved (e.g. a not-yet-created worktree
-    dir)."""
-    target = _worktree_root(path) or path
-    try:
-        return os.path.realpath(target) == os.path.realpath(PROJECT_DIR)
-    except OSError:
-        return False
+def is_main_checkout(directory: str) -> bool:
+    """True when `directory` is in this project's main working tree. Any of its
+    subdirectories counts; linked worktrees and other repositories do not."""
+    own, shared = common_git_dir(directory)
+    return bool(own) and own == shared == common_git_dir(PROJECT_DIR)[1]
 
 
-def _is_existing_branch(tree: str, name: str) -> bool:
-    try:
-        r = subprocess.run(
-            ["git", "-C", tree, "rev-parse", "--verify", "--quiet",
-             f"refs/heads/{name}"],
-            capture_output=True, timeout=3,
-        )
-        return r.returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+def check_branch_change(sub: str, args: list, tree: str) -> None:
+    """Deny a checkout/switch that would move the main checkout off `main`.
+    `git checkout main` and restoring files stay allowed."""
+    options = args[:args.index("--")] if "--" in args else args
+    long = {arg.split("=", 1)[0] for arg in options if arg.startswith("--")}
+    short = {letter for arg in options if re.match(r"-[A-Za-z]", arg) for letter in arg[1:]}
+    leaves = ({"--orphan", "--detach", "--create", "--force-create", "--track"} & long
+              or short & set("bBdt" if sub == "checkout" else "cCdt"))
+    if not leaves:
+        target = next((arg for arg in args if arg == "-" or not arg.startswith("-")), "")
+        if "--" in args or target in ("", "main", "master", "HEAD"):
+            return  # restores files, or stays on main
+        if sub == "checkout" and target != "-" and not git_output(
+                tree, "rev-parse", "--verify", "--quiet", f"refs/heads/{target}"):
+            return  # not a branch, so this restores a file
+    deny(f"`git {' '.join([sub, *args])}` would move the main checkout off main. {WORKTREE_HINT}")
 
 
-def _evaluate(sub: str, rest: str, tree: str) -> None:
-    """Deny if this checkout/switch would move the main tree off `main`."""
-    args = rest.split()
-    # A long option can carry its value attached: `--orphan=foo`, `--create=foo`.
-    # Compare on the option *name* (before any `=`) so those forms are caught like
-    # their bare equivalents — otherwise `git switch --create=foo` / `--orphan=foo`
-    # move the main checkout off `main` undetected.
-    long_opts = {a.split("=", 1)[0] for a in args if a.startswith("--")}
-    # --orphan starts a brand-new (parentless) branch; --detach / -d moves the
-    # tree to a detached HEAD. Both leave `main` without naming an existing
-    # branch, so neither is caught by the create / branch-name checks below.
-    if "--orphan" in long_opts:
-        deny(f"Blocked `git {sub} --orphan` in the main checkout "
-             f"({PROJECT_DIR}): {WORKTREE_HINT}")
-    if "--detach" in long_opts or (sub == "switch" and "-d" in args):
-        deny(f"Blocked `git {sub} --detach` in the main checkout "
-             f"({PROJECT_DIR}): {WORKTREE_HINT}")
-    if "--" in args:
-        return  # `git checkout -- <file>` and friends are path restores
-    # -b/-B (checkout & switch) and -c/-C (switch) create a branch; so do switch's
-    # long forms --create / --force-create, including their `=value` spelling.
-    creates = (any(a in ("-b", "-B", "-c", "-C") for a in args)
-               or bool(long_opts & {"--create", "--force-create"}))
-    prev_branch = "-" in args  # `git switch -` / `git checkout -`
-    positionals = [a for a in args if not a.startswith("-")]
-    target = positionals[0] if positionals else None
+# --- Credentials -------------------------------------------------------------
 
-    if creates:
-        deny(f"Blocked `git {sub} -b {target or '<branch>'}` in the main "
-             f"checkout ({PROJECT_DIR}): {WORKTREE_HINT}")
-    if target in ("main", "master"):
+# Files, and directories with everything in them. Under ~/.claude and ~/.codex
+# only the credential files are listed: memory and saved tool output live there
+# too, and Claude has to be able to read those.
+CREDENTIALS = ["/etc/sudoers", "/etc/sudoers.d", "/etc/shadow"]
+# Directories that hold a credential file among other things. Naming a file or
+# folder inside them is fine; copying or searching all of them is not.
+CREDENTIAL_PARENTS = []
+for _home in sorted({HOME, os.path.realpath(HOME)}):
+    CREDENTIALS += [f"{_home}/{_path}" for _path in (".ssh", ".aws", ".config/gh", ".netrc")]
+for _variable, _default, _files in (
+        ("CLAUDE_CONFIG_DIR", ".claude", (".credentials.json", ".claude.json")),
+        ("CODEX_HOME", ".codex", ("auth.json",))):
+    for _parent in sorted({f"{HOME}/{_default}", f"{os.path.realpath(HOME)}/{_default}",
+                           os.path.normpath(os.environ.get(_variable) or f"{HOME}/{_default}")}):
+        CREDENTIAL_PARENTS.append(_parent)
+        CREDENTIALS += [f"{_parent}/{_file}" for _file in _files]
+
+READ_COMMANDS = {
+    "cat", "less", "more", "head", "tail", "bat", "view", "cp", "mv", "ln", "rsync",
+    "scp", "tar", "zip", "grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "fd",
+    "fdfind", "ls", "xxd", "hexdump", "od", "strings", "openssl", "sed", "awk", "gawk",
+    "mawk", "nawk", "dd", "nl", "tac", "cut", "paste", "tee", "base64", "zcat", "jq",
+    "yq", "sort", "uniq", "diff", "cmp", "curl",
+}
+SEARCHERS = {"grep", "egrep", "fgrep", "rg", "ag", "ack"}
+# These name a file without showing what is in it.
+PATH_ONLY = {"test", "[", "[[", "stat", "chmod", "chown", "mkdir", "touch", "rm"}
+INTERPRETER = re.compile(r"(?:python[\d.]*|perl|ruby|node)$")
+
+
+def canonical(path: str) -> str:
+    """Resolve `.`, `..` and repeated slashes. normpath keeps a leading `//`."""
+    return re.sub(r"^//+", "/", os.path.normpath(path))
+
+
+def glob_matches(name: str, pattern: str) -> bool:
+    if name == pattern or not re.search(r"[*?[]", pattern):
+        return name == pattern
+    # As in a shell, `*` does not match a leading dot.
+    return fnmatch.fnmatchcase(name, pattern) and (name[:1] != "." or pattern[:1] == ".")
+
+
+def is_credential(path: str) -> bool:
+    """True for a path (or glob) that is, or lies below, a CREDENTIALS entry."""
+    parts = path.split("/")
+    for entry in CREDENTIALS:
+        wanted = entry.split("/")
+        if len(parts) >= len(wanted) and all(map(glob_matches, wanted, parts)):
+            return True
+    return False
+
+
+def candidate_paths(word: str, cwd: str) -> list[str]:
+    """Paths a word can stand for: itself, `--file=PATH`, `@PATH`."""
+    forms = {word, word.partition("=")[2]}
+    return [canonical(os.path.join(cwd, form.lstrip("@"))) for form in forms if form]
+
+
+def reads_whole_tree(cmd: Command) -> bool:
+    if cmd.name in ("rg", "ag", "ack", "tar", "zip", "rsync", "mv"):
+        return True
+    if cmd.name in FINDERS:
+        return bool(EXEC_FLAGS & set(cmd.argv))
+    return cmd.name in ("cp", "scp", "grep", "egrep", "fgrep") and any(
+        re.match(r"-[A-Za-z]*[rRa]|--(?:recursive|archive|dereference-recursive)$", arg)
+        for arg in cmd.argv[1:])
+
+
+def check_credentials(commands: list[Command]) -> None:
+    def check(path: str) -> None:
+        if is_credential(path):
+            deny(f"{path} holds credentials; reading, copying or writing it is blocked.")
+
+    for cmd in commands:
+        for target in cmd.redirects:
+            for path in candidate_paths(target, cmd.cwd):
+                check(path)
+
+    # The path and the command that reads it can be apart (`F=path; cat $F`,
+    # `echo path | xargs cat`), so one reader makes every word count.
+    names = {os.path.basename(word) for cmd in commands for word in cmd.words}
+    if not (names & READ_COMMANDS or any(map(INTERPRETER.match, names))):
         return
-    if sub == "switch":
-        # `git switch` only ever changes branches.
-        if target or prev_branch:
-            deny(f"Blocked `git switch {target or '-'}` in the main checkout "
-                 f"({PROJECT_DIR}): {WORKTREE_HINT}")
-        return
-    # `git checkout` without -b/--: a branch switch only if the token names a
-    # branch (otherwise it's a file/path restore, which is fine).
-    if prev_branch:
-        deny(f"Blocked `git checkout -` in the main checkout "
-             f"({PROJECT_DIR}): {WORKTREE_HINT}")
-    if target and target != "HEAD" and _is_existing_branch(tree, target):
-        deny(f"Blocked `git checkout {target}` in the main checkout "
-             f"({PROJECT_DIR}): {WORKTREE_HINT}")
-
-
-def check_worktree_discipline(cmd: str, cwd: str) -> None:
-    if not (re.search(r"\bgit\b", cmd) and re.search(r"\b(?:checkout|switch)\b", cmd)):
-        return
-    # Walk the command left to right, tracking the directory a `cd` would land in
-    # so a `cd .worktrees/... && git checkout -b ...` is recognised as worktree
-    # work, while a trailing `... && cd` after the checkout is not.
-    current = cwd or PROJECT_DIR
-    # Split on newlines too: otherwise a `cd <dir>` on its own line is matched as
-    # the whole segment and `continue`d past, skipping a `git checkout` that
-    # follows it on the next line.
-    for seg in re.split(r"&&|\|\||;|\n", cmd):
-        seg = seg.strip()
-        cdm = re.match(r"cd\s+(\S+)", seg)
-        if cdm:
-            current = _resolve_against(current, cdm.group(1))
+    for cmd in commands:
+        if cmd.name in PATH_ONLY:
             continue
-        gm = _BRANCHY.search(seg)
-        if not gm:
-            continue
-        # An explicit `-C <dir>` on this git command overrides the cwd (other
-        # global options like `-c k=v` may sit on either side of it).
-        cm = re.search(
-            rf"\bgit\s+{_GIT_GLOBAL_OPTS_NO_C}-C\s+(\S+)\s+"
-            rf"{_GIT_GLOBAL_OPTS_NO_C}(?:checkout|switch)\b", seg)
-        tree = _resolve_against(current, cm.group(1)) if cm else current
-        if _is_main_checkout(tree):
-            _evaluate(gm.group(1), gm.group(2), tree)
+        words = list(cmd.words)
+        if cmd.name in SEARCHERS and not any(
+                re.match(r"-[A-Za-z]*[ef]|--(?:regexp|file|files)(?:=|$)", arg)
+                for arg in cmd.argv[1:]):
+            pattern = next((arg for arg in cmd.argv[1:] if not arg.startswith("-")), None)
+            if pattern is not None:
+                words.remove(pattern)
+        for word in words:
+            for path in candidate_paths(word, cmd.cwd):
+                check(path)
+                if path in CREDENTIAL_PARENTS and reads_whole_tree(cmd):
+                    deny(f"{path} holds credentials among other files. Name the file or "
+                         f"folder you need, for example {path}/projects.")
+        # Code for an interpreter: look for paths inside the text as well.
+        if any(INTERPRETER.match(os.path.basename(w)) or w == "xargs" for w in cmd.words):
+            for text in [*cmd.words, *cmd.input_texts()]:
+                for piece in re.findall(r"[^\s'\"`;|&()<>=,]+", text):
+                    path = os.path.expanduser(os.path.expandvars(piece))
+                    if path.startswith("/"):
+                        check(canonical(path))
 
+
+# --- Entry point -------------------------------------------------------------
 
 def main() -> None:
-    try:
-        data = json.load(sys.stdin)
-    except json.JSONDecodeError:
-        sys.exit(0)
+    global PROJECT_DIR
+    data = json.loads(sys.stdin.buffer.read())
+    # A hook that matches Bash also gets commands started by the Monitor tool.
+    # They arrive as a Bash call, or as Monitor if the matcher names it.
+    if data.get("tool_name") not in ("Bash", "Monitor"):
+        return
+    text = (data.get("tool_input") or {}).get("command")
+    if not isinstance(text, str):
+        return
+    cwd = data.get("cwd") or os.getcwd()
+    PROJECT_DIR = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
 
-    if data.get("tool_name") != "Bash":
-        sys.exit(0)
-
-    cmd = (data.get("tool_input") or {}).get("command", "") or ""
-    if not cmd:
-        sys.exit(0)
-
-    check_sudo(cmd)
-    check_github_scope(cmd)
-    check_sensitive_reads(cmd)
-    check_worktree_discipline(cmd, data.get("cwd") or "")
-    sys.exit(0)
+    commands = parse_commands(text, cwd)
+    for cmd in commands:
+        if cmd.name == "sudo":
+            deny("sudo is not available to the agent. Ask the user to run this command.")
+        elif cmd.name == "gh":
+            check_gh(cmd)
+        elif cmd.name == "git":
+            check_git(cmd)
+    check_credentials(commands)
 
 
 if __name__ == "__main__":

@@ -88,10 +88,12 @@ without their Claude/Codex/`gh` state clobbering each other.
 ```bash
 claude        # authenticate Claude Code
 codex login   # authenticate Codex
-gh auth login # authenticate GitHub
+gh auth login --with-token && gh auth setup-git   # paste a GitHub token, then Ctrl-D
 ```
 
-All three logins are per project: do this once in each repo. See the
+Use a GitHub token that reaches only this repository: see
+**[GitHub token](.devcontainer/README.md#github-token)**. All three logins are per
+project: do this once in each repo. See the
 **[credentials table](.devcontainer/README.md#credentials)**.
 
 ## What's in here
@@ -99,9 +101,10 @@ All three logins are per project: do this once in each repo. See the
 | Path | What it is |
 |------|------------|
 | `.devcontainer/` | The container, Squid+iptables egress firewall, and lifecycle scripts. See its [README](.devcontainer/README.md). |
-| `.claude/settings.json` | Bypass-permissions mode + credential deny-list + the two hooks below. |
-| `.claude/hooks/bash-guard.py` | PreToolUse guard: blocks `sudo`, out-of-namespace git/gh (owner not in the allowed set), credential reads, main-branch checkouts. |
-| `.claude/hooks/codex-review.py` | Codex reviews uncommitted changes on Stop and pushed commits on pre-push. |
+| `.claude/settings.json` | Allowed commands, denied credential files, and the two hooks below. It sets no [permission mode](.devcontainer/README.md#claudes-permissions). |
+| `.claude/hooks/bash-guard.py` | Stops mistakes in shell commands: other owners' repositories, creating or deleting repositories, credential reads, `sudo`, moving the main checkout off `main`. |
+| `.claude/hooks/codex-review.py` | Codex reviews uncommitted changes on Stop and pushed commits on pre-push. Outside the container it runs in Codex's read-only sandbox. |
+| `.claude/hooks/tests/` | Tests for the hooks and settings; each file runs with plain `python3`. |
 | `.githooks/pre-push` | Fires the pushed-commit Codex review (installed by post-create). |
 | `AGENTS.md` / `CLAUDE.md` | Agent guide and conventions — trim per project. |
 

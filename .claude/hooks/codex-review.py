@@ -48,9 +48,11 @@ sessions are working in (they won't appear in this session's transcript). If the
 transcript yields nothing (e.g. edits made via raw Bash), we fall back to the
 worktree containing `cwd`.
 
-The devcontainer is already externally sandboxed (Squid + iptables), so Codex is
-run with `--dangerously-bypass-approvals-and-sandbox` to skip its own bubblewrap
-sandbox, which the OrbStack kernel forbids (no unprivileged user namespaces).
+Inside the devcontainer ($DEVC_CONTAINER is 1) Codex runs with
+`--dangerously-bypass-approvals-and-sandbox`: the container is the sandbox (Squid
++ iptables), and Codex's own needs unprivileged user namespaces, which are not
+available there. Anywhere else it runs in Codex's read-only sandbox, which is
+enough to read the diff and the code around it. See codex_command.
 
 Every run (either hook) appends a small JSON record (outcome + finding counts +
 review mode + the artifact path) to `.claude/logs/codex-review.jsonl`, and writes
@@ -535,6 +537,25 @@ def _review_base_dir(root, common):
     return None  # system temp dir (mkdtemp default) — outside the repo
 
 
+def codex_command(scope, out_path, env=os.environ):
+    """The `codex exec review` command line, with the sandbox this machine needs.
+    `--sandbox` belongs to `codex exec`, so it goes before `review`; it also
+    overrides a looser `sandbox_mode` in the user's Codex config."""
+    in_container = env.get("DEVC_CONTAINER") == "1"
+    return [
+        "codex", "exec",
+        *([] if in_container else ["--sandbox", "read-only"]),
+        "review", *scope,
+        # The review needs neither, and codex's curated-plugin startup sync is the
+        # writer that drops core.bare / refs/codex/curated-sync → 202e924
+        # (openai/plugins) into whatever repo it resolves. Disabling it removes
+        # that writer entirely.
+        "--disable", "plugins", "--disable", "apps",
+        *(["--dangerously-bypass-approvals-and-sandbox"] if in_container else []),
+        "--ephemeral", "-o", out_path,
+    ]
+
+
 def run_codex_review(root, scope, head=None):
     """Run Codex's reviewer for `scope` (['--uncommitted'] or ['--base', SHA])
     against a DISPOSABLE CLONE of `root`; return the final review text ('' when
@@ -589,14 +610,7 @@ def run_codex_review(root, scope, head=None):
         if common:  # belt: don't let a stray op ascend into the shared repo tree
             env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(common) or common
         subprocess.run(
-            # `--disable plugins/apps`: the review needs neither, and codex's
-            # curated-plugin startup sync is the writer that drops core.bare /
-            # refs/codex/curated-sync → 202e924 (openai/plugins) into whatever repo
-            # it resolves. Disabling it removes that writer entirely (issue #388).
-            ["codex", "exec", "review", *scope,
-             "--disable", "plugins", "--disable", "apps",
-             "--dangerously-bypass-approvals-and-sandbox",
-             "--ephemeral", "-o", out_path],
+            codex_command(scope, out_path),
             cwd=clone, capture_output=True, text=True, timeout=REVIEW_TIMEOUT_SEC,
             env=env,
         )

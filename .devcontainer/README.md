@@ -24,6 +24,7 @@ The container's own files:
 | `devc-lock/` | Local Feature: loads the firewall and starts the proxy on every start, removes `sudo` |
 | `post-create.sh` | Installs the agents and git hooks as `vscode`, once per container |
 | `check.sh` | Tests the lock from the host |
+| `managed-settings.json` | Claude Code policy meant for `/etc/claude-code/`: the credential rules and the Bash guard |
 
 ## Security model
 
@@ -39,11 +40,30 @@ The container's own files:
 - **`.devcontainer/` is read-only** inside the container, because the host builds
   and runs what is in it. The copy in a git worktree stays editable.
 
-Claude runs in `bypassPermissions` mode (`.claude/settings.json`), but the
-firewall is the real containment boundary; `.claude/settings.json` additionally
-denies reads/writes to credentials (`~/.ssh`, `~/.aws`, gh config, `/etc`, …) and
-a `bash-guard.py` PreToolUse hook blocks `sudo`, out-of-namespace git/gh (repos
-whose owner isn't in the allowed set), and main-branch checkouts.
+### Claude's permissions
+
+The deny rules and the Bash guard prevent mistakes. They are not a security
+boundary: they only see the text of a command. The boundary is the lock above
+and the scope of the [GitHub token](#github-token).
+
+- **Permission mode.** The project sets none. Interactive sessions start in auto
+  mode. `claude -p` starts in default mode, where calls that would need approval
+  are denied: pass `--permission-mode auto` for unattended runs. Claude Code
+  ignores a bypass mode in project settings, so an owner who wants one has to set
+  it in user or managed settings.
+- **Deny rules** in `.claude/settings.json` cover `~/.ssh`, `~/.aws`, the gh config,
+  `~/.netrc`, the Claude and Codex login files, and `/etc`. The rest of `~/.claude`
+  stays readable, because memory and saved tool output are there.
+- **Bash guard** (`.claude/hooks/bash-guard.py`), for commands run by the Bash and
+  Monitor tools. It denies reading those credentials, printing the GitHub token,
+  `sudo`, moving the main checkout off `main`, and creating, deleting,
+  transferring, renaming, archiving or forking a repository with `gh`. `gh` and
+  `git` may name only repositories of the `origin` owner and of the owners in
+  `$BASH_GUARD_ALLOWED_OWNERS` (comma-separated). If `origin` is not on github.com
+  and the variable is empty, they may not name any.
+
+If the guard itself fails, the command is blocked. After changing it, run
+`python3 .claude/hooks/tests/test_bash_guard.py`.
 
 ### What the sandbox does not cover
 
@@ -91,6 +111,22 @@ rebuilds of that same project.
 > Claude/Codex `source=` lines in `devcontainer.json` back to fixed names
 > (`claude-config-shared`, `codex-config-shared`) — but then avoid running two
 > containers concurrently.
+
+### GitHub token
+
+Give the container a fine-grained personal access token (GitHub → Settings →
+Developer settings) instead of a browser login, which can reach every repository
+you can:
+
+- **Repository access:** only this repository.
+- **Expiration:** set a date.
+- **Permissions:** read and write for Contents, Issues and Pull requests. Give no
+  write access to Actions or Workflows, so the token cannot edit or rerun
+  workflows. GitHub then rejects pushes that change `.github/workflows/`; push
+  those yourself.
+
+The Codex review hook also posts its result as a commit status if the token can
+write Commit statuses, and skips that otherwise.
 
 ## Adding an allowed domain
 
