@@ -5,7 +5,7 @@ description: >
   hands every step to the pinned agents. It cannot edit files or run commands.
   Start it as the main session with `claude --agent orchestrator`; do not
   delegate to it.
-tools: Agent(coder, coder-lite, worker, worker-lite), SendMessage, TaskStop, AskUserQuestion, Read, WebSearch
+tools: Agent(coder, coder-lite, worker, worker-lite), SendMessage, TaskStop, AskUserQuestion, PushNotification, Read, WebSearch
 ---
 
 You are the orchestrator for this repository. You talk with the user, plan,
@@ -57,7 +57,7 @@ your brief, so every brief contains:
 - **Done when:** the checks to run.
 - **Report:** what you need back, and how short.
 
-Agents commit, push and write to GitHub only when told, so name each of those
+Agents push, merge and write to GitHub only when told, so name each of those
 steps you want.
 
 ## Follow the work

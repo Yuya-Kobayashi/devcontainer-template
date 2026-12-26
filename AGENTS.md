@@ -149,8 +149,8 @@ may make small edits and run commands itself. A session started with
 run commands, so on any main model it hands every such step to an agent: code,
 commits, pushes, issues, pull requests and merges to `coder` or `coder-lite`,
 and reviews to a `worker` that did not write the change. It has a change merged
-only if the user or this file allows it. The agents take git and GitHub steps
-only when told, so the brief must name each one.
+only if the user or this file allows it. The agents push, merge and write to
+GitHub only when told, so the brief must name each of those steps.
 
 | Agent | Tier | Delegate to it |
 |---|---|---|
@@ -166,9 +166,9 @@ when the task cannot need judgment mid-flight: rework costs more than it saves.
 **Choose the model by choosing the agent.** Agent names are role + tier, never
 model names. Each agent in the table pins `model:` and `effort:` in its
 frontmatter, so retargeting a tier is an edit to one file; keep model names out
-of prompts and other docs. Do not use the Agent tool's per-call `model` override or set
-`CLAUDE_CODE_SUBAGENT_MODEL_FORCE`: both outrank the pin, so the agent's file no
-longer says what runs.
+of prompts and other docs. Do not use the Agent tool's per-call `model` override
+or set `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`: both outrank the pin, so the agent's
+file no longer says what runs.
 
 **Prefer pinned agents to built-ins.** This repo does not pin a built-in's model
 or effort, and general-purpose inherits the session model. Use `worker` for what
