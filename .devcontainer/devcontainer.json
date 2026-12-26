@@ -7,7 +7,10 @@
   // it without VS Code's forwardPorts.
   // "appPort": [8080],
   "build": {
-    "dockerfile": "Dockerfile"
+    "dockerfile": "Dockerfile",
+    // The repo root, so that the image can take a copy of the Bash guard. Only
+    // the files that the Dockerfile copies are sent to Docker.
+    "context": ".."
   },
   "features": {
     "ghcr.io/devcontainers/features/common-utils:2": {

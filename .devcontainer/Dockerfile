@@ -38,7 +38,7 @@ RUN ln -s /home/vscode/.local/bin/codex /usr/local/bin/codex
 
 # Egress proxy: our config instead of the distro's, and the dummy certificate
 # that squid.conf explains. devc-lock/ starts the proxy and loads the firewall.
-COPY squid.conf allowed-domains.acl /etc/squid/
+COPY .devcontainer/squid.conf .devcontainer/allowed-domains.acl /etc/squid/
 RUN chown root:root /etc/squid/squid.conf /etc/squid/allowed-domains.acl \
  && chmod 0644 /etc/squid/squid.conf /etc/squid/allowed-domains.acl \
  && openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
@@ -50,3 +50,15 @@ RUN chown root:root /etc/squid/squid.conf /etc/squid/allowed-domains.acl \
 
 # Let root read the proxy logs: it lacks the capability to override permissions.
 RUN chown proxy:root /var/log/squid && chmod 2750 /var/log/squid
+
+# Claude Code policy that a session cannot edit: the credential rules and a
+# root-owned copy of the Bash guard. Rebuild after changing either file. The last
+# line fails the build if the guard does not run, because Claude Code would then
+# block every command.
+COPY .devcontainer/managed-settings.json /etc/claude-code/managed-settings.json
+COPY .claude/hooks/bash-guard.py /usr/local/lib/devc/bash-guard.py
+RUN chown -R root:root /etc/claude-code /usr/local/lib/devc \
+ && chmod 0755 /etc/claude-code /usr/local/lib/devc \
+ && chmod 0644 /etc/claude-code/managed-settings.json /usr/local/lib/devc/bash-guard.py \
+ && echo '{"tool_name":"Bash","tool_input":{"command":"sudo true"}}' \
+      | /usr/local/bin/python3 -I /usr/local/lib/devc/bash-guard.py | grep -q '"deny"'

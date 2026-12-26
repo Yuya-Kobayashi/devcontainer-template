@@ -24,7 +24,7 @@ The container's own files:
 | `devc-lock/` | Local Feature: loads the firewall and starts the proxy on every start, removes `sudo` |
 | `post-create.sh` | Installs the agents and git hooks as `vscode`, once per container |
 | `check.sh` | Tests the lock from the host |
-| `managed-settings.json` | Claude Code policy meant for `/etc/claude-code/`: the credential rules and the Bash guard |
+| `managed-settings.json` | Claude Code policy, installed root-owned in `/etc/claude-code/`: the credential rules and the Bash guard |
 
 ## Security model
 
@@ -62,8 +62,12 @@ and the scope of the [GitHub token](#github-token).
   `$BASH_GUARD_ALLOWED_OWNERS` (comma-separated). If `origin` is not on github.com
   and the variable is empty, they may not name any.
 
+The image holds root-owned copies of the credential rules and the guard
+(`managed-settings.json`), so a session in the container cannot switch them off by
+editing the workspace. On the host only the project's own copies apply.
+
 If the guard itself fails, the command is blocked. After changing it, run
-`python3 .claude/hooks/tests/test_bash_guard.py`.
+`python3 .claude/hooks/tests/test_bash_guard.py` and rebuild the container.
 
 ### What the sandbox does not cover
 

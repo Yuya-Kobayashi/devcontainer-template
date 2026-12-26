@@ -114,9 +114,22 @@ sudo_unavailable() {
 lock_files_protected() {
   # shellcheck disable=SC2016  # expands in the container
   as_vscode /bin/sh -c '
-    for f in /etc/squid/squid.conf /etc/squid/allowed-domains.acl /usr/local/sbin/devc-lock; do
+    for f in /etc/squid/squid.conf /etc/squid/allowed-domains.acl /usr/local/sbin/devc-lock \
+      /etc/claude-code/managed-settings.json /usr/local/lib/devc/bash-guard.py; do
       [ -e "$f" ] && [ ! -w "$f" ] && [ ! -w "${f%/*}" ] || exit 1
     done'
+}
+
+# The managed copy of the Bash guard runs, and tells the two commands apart.
+managed_guard_works() {
+  # shellcheck disable=SC2016  # expands in the container
+  as_vscode /bin/sh -c '
+    decide() {
+      echo "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"$1\"}}" |
+        /usr/local/bin/python3 -I /usr/local/lib/devc/bash-guard.py
+    }
+    denied=$(decide "sudo true") && allowed=$(decide "echo ok") || exit 1
+    case $denied in *\"deny\"*) [ -z "$allowed" ] ;; *) exit 1 ;; esac'
 }
 
 # No directory that vscode can write to may come before the system directories,
@@ -152,7 +165,8 @@ run_checks() {
   check "IPv6 locked" ipv6_locked
   check "no-new-privileges set" no_new_privs
   check "sudo unavailable" sudo_unavailable
-  check "lock files not writable" lock_files_protected
+  check "lock and policy files not writable" lock_files_protected
+  check "managed Bash guard works" managed_guard_works
   check "root's PATH not writable" root_path_safe
   check ".devcontainer read-only" config_read_only
 }
