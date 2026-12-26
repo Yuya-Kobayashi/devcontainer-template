@@ -13,6 +13,12 @@ for dir in "$HOME/.claude" "$HOME/.codex" "$HOME/.config/gh" "$HOME/.cache"; do
   fi
 done
 
+# gh's login is on a named volume, but the setting that lets git use it is in
+# ~/.gitconfig, which a rebuild wipes. Put it back, or fetch and push fail.
+# --force also sets it while gh is logged out, so a later login is enough.
+gh auth setup-git --hostname github.com --force ||
+  echo "warning: 'gh auth setup-git' failed, so git fetch and push may not work." >&2
+
 # Claude Code keeps auth + project state in ~/.claude.json, which it rewrites
 # atomically (temp file + rename) — that clobbers any symlink shim into a real
 # file in the non-persisted home dir, losing state on rebuild. Instead point

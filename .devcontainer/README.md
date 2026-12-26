@@ -106,6 +106,11 @@ Authenticate each tool once per repo — `claude login`, `codex login`, and
 `gh auth login` — after which it persists. All three volumes survive container
 rebuilds of that same project.
 
+`~/.gitconfig` is not on a volume. `post-create.sh` connects git to the `gh` login
+again after each rebuild. Set your commit name and email without `--global`, so
+that they go into the repository's `.git/config`, which is on the host:
+`git config user.name "…"` and `git config user.email "…"`.
+
 > Concurrency: because no config volume is shared, you can run multiple of these
 > containers **at the same time** without them clobbering each other. (Claude
 > rewrites `~/.claude.json` atomically, so a shared volume would be
