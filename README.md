@@ -8,15 +8,14 @@ up.
 ## Prerequisites
 
 - **A Docker engine that allows added Linux capabilities.** The firewall needs
-  `NET_ADMIN` + `NET_RAW` (set in `.devcontainer/devcontainer.json` → `runArgs`),
-  so the container won't start without them. [OrbStack](https://orbstack.dev),
+  `NET_ADMIN` (set in `.devcontainer/devcontainer.json` → `runArgs`), and the
+  container stops if the firewall cannot be loaded. [OrbStack](https://orbstack.dev),
   Docker Desktop, and Colima all work; fully rootless Docker generally does not.
 - **One way to open the container** — either:
   - **VS Code** with the **Dev Containers** extension (`ms-vscode-remote.remote-containers`), or
   - the **Dev Containers CLI**: `npm install -g @devcontainers/cli` (needs Node ≥ 22.12).
 - **Nothing else on the host.** Claude Code, Codex, `gh`, `uv`, and the firewall
-  are all installed *inside* the container by `.devcontainer/post-create.sh`; you
-  don't install them on your machine.
+  are all installed *inside* the container; you don't install them on your machine.
 
 ## Start a new project from this template
 
@@ -44,23 +43,30 @@ devcontainer up --workspace-folder .          # build + start (first run: a few 
 devcontainer exec --workspace-folder . zsh    # open a shell inside it
 ```
 
-The **first** create runs `.devcontainer/post-create.sh`, which (in order):
-takes ownership of the persisted config volumes, brings up the Squid + iptables
-firewall, installs Codex and Claude Code via their native installers, installs
-`uv` + `pre-commit`, wires up the git pre-push Codex-review hook, and finally
-locks `sudo` down to just the firewall script. Every subsequent **start** re-runs
-the firewall init (`postStartCommand`) — that's seconds, not minutes.
+Every **start** first applies the Squid + iptables lock; if that fails, the
+container stops. The **first** create then runs `.devcontainer/post-create.sh`,
+which installs Codex and Claude Code via their native installers, installs `uv` +
+`pre-commit`, and wires up the git pre-push Codex-review hook. There is no `sudo`
+inside the container.
+
+To test the lock, run `.devcontainer/check.sh` on the host.
 
 ### Day-to-day
 
 | Action | VS Code | CLI |
 |--------|---------|-----|
 | Open another shell | new integrated terminal | `devcontainer exec --workspace-folder . zsh` |
-| Rebuild after editing `.devcontainer/*` | **Dev Containers: Rebuild Container** | `devcontainer up --workspace-folder . --remove-existing-container` |
-| Stop / restart | reopen folder locally, or close VS Code | `docker stop <name>` / `docker start <name>` |
+| Rebuild after editing `.devcontainer/*` (on the host) | **Dev Containers: Rebuild Container** | `devcontainer up --workspace-folder . --remove-existing-container` |
+| Stop / restart | reopen folder locally, or close VS Code | `docker stop <container>` / `docker start <container>` (the lock is applied again) |
 
-The container name is the workspace folder's basename (set by `name` in
-`devcontainer.json`), so `docker ps` shows it under that name.
+Docker gives the container a random name. To find it, run this in the repo root:
+
+```bash
+docker ps -a --filter "label=devcontainer.local_folder=$PWD"
+```
+
+`.devcontainer/` is read-only inside the container. Pull changes to it into the
+main checkout on the host, then rebuild.
 
 ### What persists
 
@@ -80,14 +86,13 @@ without their Claude/Codex/`gh` state clobbering each other.
 ## First-run setup inside the container
 
 ```bash
-claude        # authenticate Claude Code  (shared across all your template projects)
-codex login   # authenticate Codex        (shared across all your template projects)
-gh auth login # authenticate GitHub       (per project — do this in each repo)
+claude        # authenticate Claude Code
+codex login   # authenticate Codex
+gh auth login # authenticate GitHub
 ```
 
-See the **[credentials table](.devcontainer/README.md#credentials)** for how the
-shared-vs-per-project split works (it's the named-volume naming in
-`.devcontainer/devcontainer.json`).
+All three logins are per project: do this once in each repo. See the
+**[credentials table](.devcontainer/README.md#credentials)**.
 
 ## What's in here
 

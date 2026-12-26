@@ -14,17 +14,59 @@ per project (see "Customize per project").
   automated reviewer Stop hook (`.claude/hooks/codex-review.py`).
 - **ripgrep, fd, jq** and the **Squid + iptables firewall**.
 
+The container's own files:
+
+| File | Purpose |
+|------|---------|
+| `Dockerfile` | Packages, volume directories, proxy configuration |
+| `allowed-domains.acl` | Hosts the container may reach |
+| `squid.conf` | Proxy rules |
+| `devc-lock/` | Local Feature: loads the firewall and starts the proxy on every start, removes `sudo` |
+| `post-create.sh` | Installs the agents and git hooks as `vscode`, once per container |
+| `check.sh` | Tests the lock from the host |
+
 ## Security model
 
-All outbound traffic is forced through a local Squid proxy (`127.0.0.1:3128`);
-`iptables` drops everything else except loopback and DNS. Squid only allows the
-FQDNs in [`allowed-domains.acl`](allowed-domains.acl). `sudo` is locked to
-exactly one command — the firewall script — after first boot. Claude runs in
-`bypassPermissions` mode (`.claude/settings.json`), but the firewall is the real
-containment boundary; `.claude/settings.json` additionally denies reads/writes
-to credentials (`~/.ssh`, `~/.aws`, gh config, `/etc`, …) and a `bash-guard.py`
-PreToolUse hook blocks `sudo`, out-of-namespace git/gh (repos whose owner isn't
-in the allowed set), and main-branch checkouts.
+- **Network.** The only way out is a local Squid proxy (`127.0.0.1:3128`). It
+  allows HTTPS to the hosts in [`allowed-domains.acl`](allowed-domains.acl) and
+  checks both the requested host and the server name inside the TLS connection.
+  It decrypts nothing. `iptables` refuses everything else: direct connections,
+  plain HTTP, private addresses, and DNS from anyone but the proxy.
+- **Every start.** The lock is applied as root whenever the container starts,
+  including `docker restart`. If it cannot be applied, the container stops.
+- **Privileges.** `vscode` has no `sudo` and no process can gain privileges.
+  Root keeps only the capabilities that the lock needs.
+- **`.devcontainer/` is read-only** inside the container, because the host builds
+  and runs what is in it. The copy in a git worktree stays editable.
+
+Claude runs in `bypassPermissions` mode (`.claude/settings.json`), but the
+firewall is the real containment boundary; `.claude/settings.json` additionally
+denies reads/writes to credentials (`~/.ssh`, `~/.aws`, gh config, `/etc`, …) and
+a `bash-guard.py` PreToolUse hook blocks `sudo`, out-of-namespace git/gh (repos
+whose owner isn't in the allowed set), and main-branch checkouts.
+
+### What the sandbox does not cover
+
+The workspace is shared with the host. The container can change files there that
+the host later acts on, so review changes to these before you run `git`, Claude
+or a rebuild on the host:
+
+- `.git/config` and the git hooks. `post-create.sh` itself installs a `pre-push`
+  hook in the shared `.git/hooks`, which also runs when you push from the host.
+- `.claude/` (settings, hooks, agents) and editor files such as `.vscode/`.
+- `.devcontainer/` changes that arrive through a branch or a merge.
+
+Allowed hosts are reachable in full: the lock cannot tell your GitHub repository
+from someone else's.
+
+### Check it
+
+Run this on the host while the container is up:
+
+```bash
+.devcontainer/check.sh            # a few seconds
+.devcontainer/check.sh --restart  # restart and check again; ends running sessions
+```
 
 ## Credentials
 
@@ -53,26 +95,61 @@ rebuilds of that same project.
 ## Adding an allowed domain
 
 Edit [`allowed-domains.acl`](allowed-domains.acl) (a leading dot = host + all
-subdomains), then either rebuild, or hot-reload without a rebuild:
+subdomains), then either rebuild, or load it into the running container. There is
+no `sudo` inside, so do this from the host, in the repo root:
 
 ```bash
-sudo cp .devcontainer/allowed-domains.acl /etc/squid/allowed-domains.acl
-sudo /usr/sbin/squid -k reconfigure
+C=$(docker ps -q --filter "label=devcontainer.local_folder=$PWD")
+docker exec -i -u root "$C" /usr/bin/tee /etc/squid/allowed-domains.acl \
+  < .devcontainer/allowed-domains.acl > /dev/null
+docker exec -u root "$C" /usr/local/sbin/devc-lock
 ```
 
-If a download fails, check what got blocked:
+An entry that is not a host name is reported, and stops the container at its next
+start.
+
+## Troubleshooting
+
+**A download fails with a certificate or TLS error.** That is how a blocked host
+looks: `self-signed certificate`, not a 403. Do not turn off certificate checks;
+look at the proxy log from the host:
 
 ```bash
-sudo tail -f /var/log/squid/access.log   # TCP_DENIED = not in allowlist
+C=$(docker ps -q --filter "label=devcontainer.local_folder=$PWD")
+docker exec -u root "$C" /usr/bin/tail -f /var/log/squid/access.log
 ```
+
+`TCP_DENIED` means the host is not on the allowlist. `terminate` means the server
+name in `sni=` is not.
+
+**The container stops right after starting.** The lock failed. The reason is in
+its log:
+
+```bash
+docker ps -a --filter "label=devcontainer.local_folder=$PWD"
+docker logs <container>
+```
+
+Fix the file on the host, then rebuild.
+
+**`git pull` or `git checkout` fails with "Read-only file system".** The change
+touches `.devcontainer/`. Update the main checkout on the host, then rebuild.
 
 ## Customize per project
 
-- **System packages** → add to the `apt-get install` list in [`Dockerfile`](Dockerfile).
+- **System packages** → add at the marker in the `apt-get install` list in
+  [`Dockerfile`](Dockerfile).
 - **Network endpoints** → add FQDNs under the marker in `allowed-domains.acl`.
-- **Exposed ports** → uncomment/set `appPort` in `devcontainer.json`.
-- **Extra config/cache volumes** (e.g. a model cache) → add a `mounts` entry and
-  a matching `chown` line in `post-create.sh`.
+- **VS Code extensions** in the container → allow `marketplace.visualstudio.com`
+  and `.gallerycdn.vsassets.io`.
+- **Exposed ports** → uncomment/set `appPort` in `devcontainer.json`. The lock
+  does not affect published ports; the server has to listen on `0.0.0.0`.
+- **Memory limit** → uncomment `--memory` in `devcontainer.json`.
+- **Extra volumes** (e.g. a model cache) → add a `mounts` entry in
+  `devcontainer.json` and its directory to the `install -d` list in the
+  `Dockerfile`, so that a new volume belongs to `vscode`. To repair a volume that
+  was created without it, run on the host:
+  `docker run --rm -v <volume>:/v debian:trixie-slim chown -R 1000:1000 /v`
 
 ## Validating mid-run push delivery
 
