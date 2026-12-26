@@ -13,7 +13,7 @@ up.
   Docker Desktop, and Colima all work; fully rootless Docker generally does not.
 - **One way to open the container** — either:
   - **VS Code** with the **Dev Containers** extension (`ms-vscode-remote.remote-containers`), or
-  - the **Dev Containers CLI**: `npm install -g @devcontainers/cli` (needs Node ≥ 18).
+  - the **Dev Containers CLI**: `npm install -g @devcontainers/cli` (needs Node ≥ 22.12).
 - **Nothing else on the host.** Claude Code, Codex, `gh`, `uv`, and the firewall
   are all installed *inside* the container by `.devcontainer/post-create.sh`; you
   don't install them on your machine.

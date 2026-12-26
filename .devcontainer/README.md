@@ -6,7 +6,8 @@ per project (see "Customize per project").
 
 ## What's inside
 
-- **Python 3.12** base (`mcr.microsoft.com/devcontainers/python`).
+- **Python 3.12** on Debian 13 (`mcr.microsoft.com/devcontainers/python`, pinned
+  by digest in the `Dockerfile`).
 - **Claude Code** (CLI, via the native installer in `post-create.sh`, so it
   tracks latest instead of freezing at image-build) + **gh**.
 - **Codex CLI**, installed into the persisted `CODEX_HOME`; it powers the

@@ -1,9 +1,5 @@
-FROM mcr.microsoft.com/devcontainers/python:1-3.12-bookworm
-
-# The base image ships a Yarn apt source whose GPG key (62D54FD4003F6525) is
-# no longer accepted, causing `apt-get update` to fail before features install.
-# Drop the source; install Yarn via corepack/npm if a project needs it.
-RUN rm -f /etc/apt/sources.list.d/yarn.list
+# Refresh the digest (multi-arch index): docker buildx imagetools inspect mcr.microsoft.com/devcontainers/python:3-3.12-trixie
+FROM mcr.microsoft.com/devcontainers/python:3-3.12-trixie@sha256:4c12f5b63120240d923320ddc16fb8a386d4a5e35236f3d0b6e5c2c170355041
 
 # Bake tooling and firewall deps into the image. Doing this at build time means
 # the running container does not need `apt-get` or general-purpose sudo.
@@ -20,7 +16,7 @@ RUN apt-get update \
       curl \
       iptables \
       ipset \
-      dnsutils \
+      bind9-dnsutils \
       squid \
  && rm -rf /var/lib/apt/lists/* \
  && ln -sf "$(command -v fdfind)" /usr/local/bin/fd
