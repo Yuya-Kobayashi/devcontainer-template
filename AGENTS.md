@@ -15,22 +15,22 @@ content here, not duplicated there.
 ## Agent environment notes
 
 Work happens inside the devcontainer (`.devcontainer/`): Python 3.12, an egress
-allowlist firewall (local Squid proxy + iptables lockdown), and `sudo` locked to
-the firewall script. Do not bypass or broaden the firewall without explicit
-approval. If a needed endpoint is blocked, add the narrowest domain entry to
-`.devcontainer/allowed-domains.acl` and document why (see `.devcontainer/README.md`).
+allowlist firewall (local Squid proxy + iptables lockdown), and no `sudo`. Do not
+bypass or broaden the firewall without explicit approval. If a needed endpoint is
+blocked, add the narrowest domain entry to `.devcontainer/allowed-domains.acl` and
+document why (see `.devcontainer/README.md`).
 
 Keep credentials out of the repository. Claude state belongs in
 `/home/vscode/.claude`, Codex state/auth in `$CODEX_HOME` (`/home/vscode/.codex`);
-both are persisted named volumes. The `bash-guard.py` PreToolUse hook blocks
-reads of credential dirs (`~/.ssh`, `~/.aws`, gh config, …) and denies `sudo`.
+both are persisted named volumes.
 
-`gh`/`git` may target any repo whose **owner** is in the allowed set — the
-`origin` owner plus a comma-separated `$BASH_GUARD_ALLOWED_OWNERS` (set it to add
-the orgs you own). Repos owned by anyone else are blocked, so a broad auth token
-can't be aimed at an unrelated repo; the token's own scope is still the real
-boundary. The destructive `gh repo` subcommands (delete/transfer/archive/rename/
-fork) and `gh repo create` stay blocked regardless of owner.
+The `bash-guard.py` hook blocks shell commands that read credentials, print the
+GitHub token or use `sudo`. It prevents mistakes and is not a security boundary:
+if it blocks something you need, ask the user instead of working around it.
+`gh`/`git` may name only repos whose **owner** is allowed, for reads too: the
+`origin` owner plus the comma-separated `$BASH_GUARD_ALLOWED_OWNERS`. Creating,
+deleting, transferring, renaming, archiving and forking repos is blocked for
+every owner, through `gh repo` and `gh api` alike.
 
 ## Reaching the user mid-run (send-to-user)
 

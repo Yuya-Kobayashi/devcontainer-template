@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Checks on the project and managed Claude Code settings. Run with plain python3."""
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def main() -> int:
+    problems = []
+    file_rules = {}
+    for name in (".claude/settings.json", ".devcontainer/managed-settings.json"):
+        settings = json.loads((ROOT / name).read_text())
+        permissions = settings["permissions"]
+        denied = [rule for rule in permissions["deny"] if re.match(r"(Read|Edit)\(", rule)]
+        file_rules[name] = set(denied)
+        # One leading slash means "relative to the settings file", so such a rule
+        # silently protects nothing. Absolute paths start with `//` or `~/`.
+        problems += [f"{name}: {rule} is not an absolute path" for rule in denied
+                     if not re.match(r"\w+\((//|~/)", rule)]
+        if "defaultMode" in permissions:
+            problems.append(f"{name}: sets a permission mode")
+        guards = [hook for entry in settings["hooks"]["PreToolUse"] for hook in entry["hooks"]
+                  if entry["matcher"] == "Bash" and "bash-guard.py" in hook["command"]]
+        if [hook.get("onFailure") for hook in guards] != ["block"]:
+            problems.append(f"{name}: needs one bash-guard hook with onFailure: block")
+    if len(set(map(frozenset, file_rules.values()))) != 1:
+        problems.append("the two files deny different paths")
+    print("\n".join(f"FAIL {problem}" for problem in problems) or "settings: all passed")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
