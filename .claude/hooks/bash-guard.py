@@ -805,12 +805,14 @@ TOKEN_VARIABLES = {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_EN
 
 
 def check_token_output(commands: list[Command]) -> None:
-    """Deny printing a token variable. Passing it to another command is fine:
-    `echo "$GH_TOKEN" | gh auth login --with-token`."""
+    """Deny printing a token variable, also through a pipe. Only commands that do
+    not show their input may take it: `echo "$GH_TOKEN" | gh auth login --with-token`."""
     values = [value for value in map(os.environ.get, TOKEN_VARIABLES) if value]
-    piped = [cmd.piped_from for cmd in commands if cmd.piped_from]
+    logins = (["gh", "auth", "login"], ["docker", "login"])
+    consumed = [cmd.piped_from for cmd in commands if cmd.piped_from and (
+        cmd.name == "wc" or any(cmd.argv[:len(login)] == login for login in logins))]
     for cmd in commands:
-        if any(cmd is source for source in piped):
+        if any(cmd is source for source in consumed):
             continue
         if (cmd.name in ("echo", "printf") and any(v in word for v in values for word in cmd.argv)
                 or cmd.name == "printenv" and TOKEN_VARIABLES & set(cmd.argv)):
