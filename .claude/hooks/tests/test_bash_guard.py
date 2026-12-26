@@ -453,6 +453,33 @@ CASES = [
         ("cat <<EOF\nno end marker", {}),
         ("cat > big.txt <<'EOF'\n" + "it's `text` (gh repo delete) $x\n" * 10000 + "EOF", {}),
     ]),
+
+    ("following cd, and arguments after --", [
+        "pushd @TREE@; popd; git switch -c x",
+        "cd @TREE@; cd -; git switch -c x",
+        "grep -- -x ~/.ssh/id_rsa",
+    ], [
+        "pushd @TREE@; git switch -c x; popd",
+        "cd @TREE@; pushd /tmp; popd; git switch -c x",
+        "grep -- '-~/.ssh' README.md",
+    ]),
+
+    ("token output", [
+        ('echo $GH_TOKEN', {"env": {"GH_TOKEN": "s3cr3t-value-0123456789"}}),
+        ('echo "token: ${GH_TOKEN}"', {"env": {"GH_TOKEN": "s3cr3t-value-0123456789"}}),
+        ('printf %s "$GH_TOKEN"', {"env": {"GH_TOKEN": "s3cr3t-value-0123456789"}}),
+        ('printenv GH_TOKEN', {"env": {"GH_TOKEN": "s3cr3t-value-0123456789"}}),
+        ('bash -c "echo $GH_TOKEN"', {"env": {"GH_TOKEN": "s3cr3t-value-0123456789"}}),
+        ('echo x | cat; echo $GH_TOKEN', {"env": {"GH_TOKEN": "s3cr3t-value-0123456789"}}),
+    ], [
+        ('echo "$GH_TOKEN" | gh auth login --with-token', {"env": {"GH_TOKEN": "s3cr3t-value-0123456789"}}),
+        ('echo ${GH_TOKEN:+set}', {"env": {"GH_TOKEN": "s3cr3t-value-0123456789"}}),
+        ('[ -n "$GH_TOKEN" ] && echo set', {"env": {"GH_TOKEN": "s3cr3t-value-0123456789"}}),
+        ('printenv PATH', {"env": {"GH_TOKEN": "s3cr3t-value-0123456789"}}),
+        ("echo '$GH_TOKEN'", {"env": {"GH_TOKEN": "s3cr3t-value-0123456789"}}),
+        ('curl -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/user', {"env": {"GH_TOKEN": "s3cr3t-value-0123456789"}}),
+        "echo $GH_TOKEN",
+    ]),
 ]
 
 
