@@ -43,6 +43,18 @@ from urllib.parse import unquote
 
 HOME = os.path.expanduser("~")
 PROJECT_DIR = ""  # set in main()
+SECRET_NAME = re.compile(r"TOKEN|SECRET|PASS|CREDENTIAL|AUTH|_PAT$|KEY$", re.I)
+
+
+def redact(text: str) -> str:
+    """Remove credentials from a message. Words are expanded by the time a rule
+    sees them, so they can hold the value of a variable such as $GH_TOKEN."""
+    text = re.sub(r"://\S*@", "://***@", text)
+    secrets = [value for name, value in os.environ.items()
+               if len(value) >= 8 and SECRET_NAME.search(name)]
+    for value in sorted(secrets, key=len, reverse=True):
+        text = text.replace(value, "***")
+    return text
 
 
 def deny(reason: str) -> None:
@@ -50,7 +62,7 @@ def deny(reason: str) -> None:
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": f"bash-guard: {reason}",
+            "permissionDecisionReason": f"bash-guard: {redact(reason)}",
         }
     }))
     sys.exit(0)
@@ -111,6 +123,11 @@ class Command:
 
 class Parser:
     """Appends every simple command in `text` to `out`, substitutions included."""
+
+    # A command line with `for` loops is parsed once per value (see main), so that
+    # every value is checked and not only the first.
+    loop_pass = 0    # which value the loop variables take in this pass
+    loop_values = 1  # the most values that any loop lists
 
     def __init__(self, text: str, cwd: str, env: dict, out: list):
         self.s, self.i = text, 0
@@ -333,7 +350,9 @@ class Parser:
         elif cmd.name == "read":
             self.env = {**self.env, **{w: UNKNOWN for w in argv[1:] if w.isidentifier()}}
         elif cmd.name == "for" and argv[2:3] == ["in"] and len(argv) > 3:
-            self.env = {**self.env, argv[1]: argv[3]}
+            values = argv[3:]
+            Parser.loop_values = max(Parser.loop_values, len(values))
+            self.env = {**self.env, argv[1]: values[min(Parser.loop_pass, len(values) - 1)]}
         elif cmd.name in ("cd", "pushd") and "-" not in argv:
             target = next((w for w in argv[1:] if not w.startswith("-")), HOME)
             self.cwd = os.path.join(self.cwd, target)
@@ -497,6 +516,9 @@ def check_gh(cmd: Command) -> None:
         words, flags = split_flags(cmd.argv[1:], GH_SHORT + "dhsu", GH_LONG)
     if ("help", "") in flags:
         return
+    default_repo = {**os.environ, **cmd.env, **cmd.assigned}.get("GH_REPO", "")
+    if default_repo and group not in ("auth", "config"):
+        require_owner(f"`gh {group} {verb}` with GH_REPO={default_repo}", repo_owner(default_repo))
     if group == "api":
         check_gh_api(cmd)
         return
@@ -508,7 +530,6 @@ def check_gh(cmd: Command) -> None:
              "archiving and forking repositories is left to the user.")
 
     named = [value for flag, value in flags if flag in ("R", "repo")]
-    named.append(cmd.assigned.get("GH_REPO") or cmd.env.get("GH_REPO") or "")
     if (group, verb) in REPO_ARGUMENT:
         named += words[2:3]
         named += [value for flag, value in flags if flag in ("s", "source")]
@@ -535,14 +556,24 @@ def check_gh_api(cmd: Command) -> None:
     kind = parts[0].lower() if parts else ""
 
     if kind == "graphql":
+        for text in cmd.input_texts():  # `--input -` or `-F query=@-`
+            try:
+                request = json.loads(text)
+            except ValueError:
+                request = {"query": text}
+            if isinstance(request, dict):
+                variables = request.get("variables")
+                fields.append(("query", str(request.get("query"))))
+                fields += [(key, str(value)) for key, value in
+                           (variables.items() if isinstance(variables, dict) else ())]
         query = " ".join(value for key, value in fields if key == "query")
         code = re.sub(r'"(?:\\.|[^"\\])*"', '""', query)
         if any(map(REPO_MUTATIONS.search, [code, *cmd.input_texts()])):
             deny("this GraphQL mutation can create, rename or archive a repository. "
                  "Use `gh repo edit` for other settings.")
         owners = re.findall(r'\brepository\s*\([^)]*?\bowner\s*:\s*"([^"]+)"', query)
-        if re.search(r"\brepository\s*\(", query):
-            owners += [value for key, value in fields if key == "owner"]
+        owner_variables = re.findall(r"\brepository\s*\([^)]*?\bowner\s*:\s*\$(\w+)", query)
+        owners += [value for key, value in fields if key in owner_variables]
         for owner in owners:
             require_owner("this GraphQL query", owner)
         return
@@ -595,7 +626,7 @@ def check_git(cmd: Command) -> None:
         # path or another host is not checked.
         for word in args:
             for owner in GITHUB_OWNER_IN_WORD.findall(word):
-                require_owner(f"`git {sub}` with {word}", owner)
+                require_owner(f"`git {sub}`", owner)
     if sub in ("checkout", "switch") and is_main_checkout(tree):
         check_branch_change(sub, rest, tree)
 
@@ -759,6 +790,13 @@ def main() -> None:
     cwd = data.get("cwd") or os.getcwd()
     PROJECT_DIR = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
 
+    check_commands(text, cwd)
+    while Parser.loop_pass + 1 < min(Parser.loop_values, 100):
+        Parser.loop_pass += 1
+        check_commands(text, cwd)
+
+
+def check_commands(text: str, cwd: str) -> None:
     commands = parse_commands(text, cwd)
     for cmd in commands:
         if cmd.name == "sudo":
