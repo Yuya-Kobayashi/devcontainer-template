@@ -88,7 +88,7 @@ without their Claude/Codex/`gh` state clobbering each other.
 ```bash
 claude        # authenticate Claude Code
 codex login   # authenticate Codex
-gh auth login --with-token && gh auth setup-git   # paste a GitHub token, then Ctrl-D
+gh auth login --with-token   # paste a GitHub token, then Ctrl-D
 ```
 
 Use a GitHub token that reaches only this repository: see
