@@ -3,11 +3,9 @@
 # the bare host plus all subdomains; bare entries match only that host.
 #
 # This is the project-agnostic baseline: the two coding agents, GitHub, and
-# PyPI. Add a project's own endpoints below the marker. After editing, either
-# rebuild the container or hot-reload without one:
-#   sudo cp .devcontainer/allowed-domains.acl /etc/squid/allowed-domains.acl
-#   sudo /usr/sbin/squid -k reconfigure
-# A blocked request shows up as TCP_DENIED in `sudo tail -f /var/log/squid/access.log`.
+# PyPI. Add a project's own endpoints below the marker. After editing, rebuild
+# the container or reload the list from the host; see README.md, "Adding an
+# allowed domain".
 
 # --- Coding agents ---
 # Anthropic / Claude Code (the CLI itself + telemetry + the native installer at
@@ -15,7 +13,6 @@
 .anthropic.com
 .claude.ai
 .claude.com
-.sentry.io
 # OpenAI / ChatGPT (Codex CLI install script + binary download, auth, API).
 .openai.com
 .chatgpt.com

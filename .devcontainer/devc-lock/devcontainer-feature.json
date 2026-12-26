@@ -1,0 +1,13 @@
+{
+  "id": "devc-lock",
+  "version": "1.0.0",
+  "name": "Devcontainer egress lock",
+  "description": "Applies the egress lock as root on every container start and stops the container if that fails. Also removes sudo access.",
+  "installsAfter": [
+    "ghcr.io/devcontainers/features/common-utils"
+  ],
+  "containerEnv": {
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"
+  },
+  "entrypoint": "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; /usr/local/sbin/devc-lock || exit 1"
+}

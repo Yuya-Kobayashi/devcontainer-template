@@ -1,20 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Take ownership of persistent config volume mounts. Docker creates named-volume
-# mount points owned by root, so without this the unprivileged vscode user can't
-# write into them — and sudo is locked down to the firewall script by the end of
-# this script, so the chown can only happen here at create time.
-#
-# Docker also creates each mount's *parent* dir root-owned (e.g. ~/.config, the
-# parent of the gh volume). Those parents aren't in the chown -R list below, so
-# they stay root-owned and vscode can't create siblings in them — which breaks
-# Claude Code, whose installer/updater mkdir ~/.cache/claude (EACCES otherwise).
-# Own the parents too (non-recursive).
-mkdir -p "$HOME/.claude" "$HOME/.codex" "$HOME/.config/gh" "$HOME/.cache"
-sudo chown "$(id -u):$(id -g)" "$HOME/.config" "$HOME/.cache"
-sudo chown -R "$(id -u):$(id -g)" \
-  "$HOME/.claude" "$HOME/.codex" "$HOME/.config/gh" || true
+# Runs as vscode, without sudo: anything that needs root belongs in the
+# Dockerfile or in devc-lock/.
+
+# The image creates these directories owned by vscode, and new volumes inherit
+# that. Stop here if one is not writable, rather than fail obscurely later.
+for dir in "$HOME/.claude" "$HOME/.codex" "$HOME/.config/gh" "$HOME/.cache"; do
+  if [ ! -w "$dir" ]; then
+    echo "error: $dir is not writable by $(id -un); see 'Extra volumes' in .devcontainer/README.md" >&2
+    exit 1
+  fi
+done
 
 # Claude Code keeps auth + project state in ~/.claude.json, which it rewrites
 # atomically (temp file + rename) — that clobbers any symlink shim into a real
@@ -22,11 +19,18 @@ sudo chown -R "$(id -u):$(id -g)" \
 # CLAUDE_CONFIG_DIR (set in devcontainer.json) at the persisted .claude volume
 # so Claude writes .claude.json directly onto the volume; nothing to do here.
 
-# Bring the egress proxy + firewall up before anything else needs network.
-# HTTP(S)_PROXY is set in devcontainer.json's containerEnv, so the installs
-# below rely on squid being live. Doing this here (rather than only at
-# postStart) closes the window between container create and the first start.
-sudo /usr/local/bin/devc-init-firewall.sh
+# The container entrypoint starts the egress proxy (devc-lock/lock.sh), but the
+# devcontainer CLI does not wait for the entrypoint to finish.
+for attempt in $(seq 1 30); do
+  if (exec 3<>/dev/tcp/127.0.0.1/3128) 2>/dev/null; then
+    break
+  fi
+  if [ "$attempt" -eq 30 ]; then
+    echo "error: the egress proxy is not running; see 'docker logs' for this container" >&2
+    exit 1
+  fi
+  sleep 1
+done
 
 # Install Codex CLI into the user's persisted CODEX_HOME (~/.codex). Codex powers
 # the automated reviewer Stop hook (.claude/hooks/codex-review.py). The standalone
@@ -64,7 +68,6 @@ if ! command -v codex >/dev/null 2>&1; then
     install_codex "$fallback_release"
   fi
 fi
-sudo ln -sf "$HOME/.local/bin/codex" /usr/local/bin/codex
 
 # Install Claude Code via the native installer. The npm global method (and the
 # claude-code devcontainer feature that used it) is deprecated and froze the CLI
@@ -73,7 +76,7 @@ sudo ln -sf "$HOME/.local/bin/codex" /usr/local/bin/codex
 # not a persisted volume, so reinstall on every create to pull the latest. The
 # background auto-updater is left enabled so long-lived containers keep current
 # too; both the install script and the updater reach claude.ai, which is in the
-# egress allowlist (allowed-domains.acl). No sudo needed — it installs into HOME.
+# egress allowlist (allowed-domains.acl).
 if [ ! -x "$HOME/.local/bin/claude" ]; then
   for attempt in 1 2 3; do
     if curl -fsSL https://claude.ai/install.sh | bash; then
@@ -144,19 +147,6 @@ exec "$root/.githooks/$name" "$@"
 SHIM
   chmod +x "$dest"
 done
-
-# Lock sudo down to exactly one command: the firewall init script. Until this
-# runs, vscode has the base-image-default NOPASSWD:ALL granted by the
-# common-utils feature; this is what makes the apt installs (at build time) and
-# the chown above possible. After it runs, sudo can only invoke
-# /usr/local/bin/devc-init-firewall.sh.
-#
-# Write and chmod in a single sudo invocation: writing the file replaces the
-# NOPASSWD:ALL policy, so any *second* sudo call here would already be locked
-# out and prompt for a password vscode does not have.
-sudo install -m 0440 -o root -g root /dev/stdin /etc/sudoers.d/vscode <<'EOF'
-vscode ALL=(root) NOPASSWD: /usr/local/bin/devc-init-firewall.sh
-EOF
 
 # Warn if the gh token is sitting in plaintext on disk. Headless devcontainers
 # have no system keyring, so `gh auth login` defaults to plaintext storage in
