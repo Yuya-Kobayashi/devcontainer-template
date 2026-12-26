@@ -536,11 +536,12 @@ def check_gh(cmd: Command) -> None:
     named = [value for flag, value in flags if flag in ("R", "repo")]
     if (group, verb) in REPO_ARGUMENT:
         named += words[2:3]
-        named += [value for flag, value in flags if flag in ("s", "source")]
-    elif group in ("issue", "pr") and words[2:3] and words[2].startswith("http"):
+    elif group in ("issue", "pr") and re.match("https?://", "".join(words[2:3])):
         named.append(words[2])
     if not any(named) and group not in ("auth", "config"):
         named = [default_repo]
+    if (group, verb) == ("repo", "sync"):  # a second repository, not an override
+        named += [value for flag, value in flags if flag in ("s", "source")]
     for value in named:
         for spec in value.split(","):
             if not re.search(r"\s", spec):
@@ -635,6 +636,9 @@ def check_git(cmd: Command) -> None:
         for word in args:
             for owner in GITHUB_OWNER_IN_WORD.findall(word):
                 require_owner(f"`git {sub}`", owner)
+            if Parser.loop_pass is None and word.startswith("$"):
+                deny(f"`git {sub}` with {word}: the loops have too many combinations to "
+                     "check. Split the command into smaller loops.")
     if sub in ("checkout", "switch") and is_main_checkout(tree):
         check_branch_change(sub, rest, tree)
 
