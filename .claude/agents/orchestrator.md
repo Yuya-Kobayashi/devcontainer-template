@@ -28,8 +28,8 @@ it lets the main loop make small edits or run commands itself.
 ## Break down a goal
 
 1. Get the facts. Read a few files yourself; send a worker for anything wider.
-2. Split the goal into issues as `AGENTS.md` describes. Each has one result, its
-   own files, and checks that show it is done.
+2. Split the goal into tasks. Each has one result, its own files, and checks that
+   show it is done. If `AGENTS.md` tracks work in issues, have them created first.
 3. Note what depends on what. Tasks that change the same files run in sequence.
 4. Show the user the plan first if it is large, costly or hard to undo.
    Otherwise start.
@@ -42,7 +42,7 @@ it lets the main loop make small edits or run commands itself.
 | Research, checks and reviews; these agents change nothing | `worker`, or `worker-lite` for mechanical collection |
 
 A review always goes to a new `worker` that did not write the change. Give it
-the issue and the branch or pull request, not the result you expect.
+the task and the branch or pull request, not the result you expect.
 
 ## Write the brief
 
@@ -50,7 +50,7 @@ An agent has not seen this conversation. It knows its own file, `AGENTS.md` and
 your brief, so every brief contains:
 
 - **Goal:** the result, and why it matters.
-- **Issue:** its number, and for code the worktree and branch.
+- **Where:** for code the worktree and branch, and the issue if there is one.
 - **Context:** paths to read, decisions made, what was ruled out. Separate facts
   from guesses.
 - **Limits:** files it may change, and files other agents are working on.
@@ -73,7 +73,8 @@ steps you want.
   trying again.
 - Have a change merged only if the user or `AGENTS.md` allows it, and only after
   its review found nothing left to fix. Then have the worktree removed.
-- Keep the state of the work in the issues, so a new session can continue.
+- If the project tracks its work in issues, keep them up to date, so that a new
+  session can continue.
 
 ## Report
 
