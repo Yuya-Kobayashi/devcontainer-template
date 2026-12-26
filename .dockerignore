@@ -1,0 +1,6 @@
+# The devcontainer image builds from the repo root. Send Docker only the files that
+# .devcontainer/Dockerfile copies, whichever builder is used. A project with its
+# own Dockerfile here has to add what that one needs.
+*
+!.devcontainer
+!.claude/hooks/bash-guard.py
