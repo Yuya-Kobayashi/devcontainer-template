@@ -40,10 +40,6 @@ if ! command -v codex >/dev/null 2>&1; then
     for attempt in 1 2 3; do
       installer_path="$(mktemp)"
       curl -fsSL https://chatgpt.com/codex/install.sh -o "$installer_path"
-      # Debian bookworm's default mawk does not match the installer's {64}
-      # interval regex, so make the checksum lookup portable before running it.
-      sed -i 's|\$1 ~ /\^\[0-9a-fA-F\]{64}\$/|length(\$1) == 64 \&\& \$1 ~ /^[0-9a-fA-F][0-9a-fA-F]*$/|' "$installer_path"
-
       if CODEX_NON_INTERACTIVE=1 CODEX_INSTALL_DIR="$HOME/.local/bin" sh "$installer_path" --release "$release"; then
         rm -f "$installer_path"
         return 0
@@ -59,7 +55,7 @@ if ! command -v codex >/dev/null 2>&1; then
 
   codex_release="${CODEX_RELEASE:-latest}"
   if ! install_codex "$codex_release"; then
-    fallback_release="0.138.0"
+    fallback_release="0.180.0"
     if [ "$codex_release" = "$fallback_release" ]; then
       exit 1
     fi
