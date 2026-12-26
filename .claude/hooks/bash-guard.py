@@ -11,7 +11,7 @@ real limits. It checks:
      every command that names a repository explicitly is denied.
   2. Creating, deleting, transferring, renaming, archiving or forking a
      repository, through `gh repo` or `gh api`, whoever owns it.
-  3. Printing the GitHub token (`gh auth token` and equivalents).
+  3. Printing the GitHub token (`gh auth token`, `echo $GH_TOKEN` and equivalents).
   4. `sudo`, always.
   5. Reading credential files (see CREDENTIALS).
   6. Moving the main checkout off `main` with `git checkout`/`git switch`:
@@ -133,6 +133,7 @@ class Parser:
         self.s, self.i = text, 0
         self.cwd, self.env, self.out = cwd, env, out
         self.heredocs: list = []  # announced on this line, body still to come
+        self.previous, self.pushed = cwd, []  # for `cd -` and `popd`
 
     def parse(self, closer: str = "") -> None:
         """Read commands up to `closer`, or to the end of the text."""
@@ -189,9 +190,9 @@ class Parser:
 
     def subshell(self) -> None:
         """Parse up to `)`; `cd` and assignments inside do not leak out."""
-        cwd, env = self.cwd, self.env
+        saved = self.cwd, self.env, self.previous, list(self.pushed)
         self.parse(")")
-        self.cwd, self.env = cwd, env
+        self.cwd, self.env, self.previous, self.pushed = saved
 
     def nested(self, text: str) -> Parser:
         return Parser(text, self.cwd, self.env, self.out)
@@ -355,9 +356,18 @@ class Parser:
                 value = values[Parser.loop_pass // Parser.combinations % len(values)]
             Parser.combinations *= len(values)
             self.env = {**self.env, argv[1]: value}
-        elif cmd.name in ("cd", "pushd") and "-" not in argv:
-            target = next((w for w in argv[1:] if not w.startswith("-")), HOME)
-            self.cwd = os.path.join(self.cwd, target)
+        elif cmd.name in ("cd", "pushd", "popd"):
+            left = self.cwd
+            if cmd.name == "popd":
+                self.cwd = self.pushed.pop() if self.pushed else left
+            elif "-" in argv:
+                self.cwd = self.previous
+            else:
+                target = next((w for w in argv[1:] if not w.startswith("-")), HOME)
+                self.cwd = os.path.join(left, target)
+            if cmd.name == "pushd":
+                self.pushed.append(left)
+            self.previous = left
         if cmd.words or cmd.redirects or cmd.stdin:
             self.out.append(cmd)
 
@@ -769,7 +779,9 @@ def check_credentials(commands: list[Command]) -> None:
         if cmd.name in SEARCHERS and not any(
                 re.match(r"-[A-Za-z]*[ef]|--(?:regexp|file|files)(?:=|$)", arg)
                 for arg in cmd.argv[1:]):
-            pattern = next((arg for arg in cmd.argv[1:] if not arg.startswith("-")), None)
+            args = iter(cmd.argv[1:])
+            pattern = next((next(args, None) if arg == "--" else arg for arg in args
+                            if arg == "--" or not arg.startswith("-")), None)
             if pattern is not None:
                 words.remove(pattern)
         for word in words:
@@ -785,6 +797,24 @@ def check_credentials(commands: list[Command]) -> None:
                     path = os.path.expanduser(os.path.expandvars(piece))
                     if path.startswith("/"):
                         check(canonical(path))
+
+
+# --- Token output -------------------------------------------------------------
+
+TOKEN_VARIABLES = {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
+
+
+def check_token_output(commands: list[Command]) -> None:
+    """Deny printing a token variable. Passing it to another command is fine:
+    `echo "$GH_TOKEN" | gh auth login --with-token`."""
+    values = [value for value in map(os.environ.get, TOKEN_VARIABLES) if value]
+    piped = [cmd.piped_from for cmd in commands if cmd.piped_from]
+    for cmd in commands:
+        if any(cmd is source for source in piped):
+            continue
+        if (cmd.name in ("echo", "printf") and any(v in word for v in values for word in cmd.argv)
+                or cmd.name == "printenv" and TOKEN_VARIABLES & set(cmd.argv)):
+            deny("this prints the GitHub token. Use `gh auth status` to check the login.")
 
 
 # --- Entry point -------------------------------------------------------------
@@ -821,6 +851,7 @@ def check_commands(text: str, cwd: str) -> None:
         elif cmd.name == "git":
             check_git(cmd)
     check_credentials(commands)
+    check_token_output(commands)
 
 
 if __name__ == "__main__":
