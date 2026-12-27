@@ -639,13 +639,19 @@ WORKTREE_HINT = (
     "See AGENTS.md -> 'When to use a worktree'.")
 
 
-def check_git(cmd: Command) -> None:
+def split_git(cmd: Command) -> tuple[str, str, list[str]]:
+    """The directory (with `-C`), the subcommand and its arguments."""
     args, tree, i = cmd.argv[1:], cmd.cwd, 0
     while i < len(args) and args[i].startswith("-"):
         if args[i] == "-C" and i + 1 < len(args):
             tree = os.path.join(tree, args[i + 1])
         i += 2 if args[i] in GIT_VALUE_OPTIONS else 1
-    sub, rest = (args[i] if i < len(args) else ""), args[i + 1:]
+    return tree, (args[i] if i < len(args) else ""), args[i + 1:]
+
+
+def check_git(cmd: Command) -> None:
+    args = cmd.argv[1:]
+    tree, sub, rest = split_git(cmd)
 
     if sub in URL_COMMANDS:
         # All arguments, because `-c` can carry a URL too. A remote name, a local
@@ -701,7 +707,8 @@ def check_branch_change(sub: str, args: list, tree: str) -> None:
 # there too, and the agents have to be able to read those.
 CREDENTIALS = ["/etc/sudoers", "/etc/sudoers.d", "/etc/shadow"]
 # Directories that hold a credential file among other things. Naming a file or
-# folder inside them is fine; copying or searching all of them is not.
+# folder inside them is fine; copying or searching all of them is not, and neither is
+# writing a whole folder into them. For the folders above, see holds_credentials.
 CREDENTIAL_PARENTS = []
 for _home in sorted({HOME, os.path.realpath(HOME)}):
     CREDENTIALS += [f"{_home}/{_path}" for _path in (".ssh", ".aws", ".config/gh", ".netrc")]
@@ -719,7 +726,7 @@ READ_COMMANDS = {
     "scp", "tar", "zip", "grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "fd",
     "fdfind", "ls", "xxd", "hexdump", "od", "strings", "openssl", "sed", "awk", "gawk",
     "mawk", "nawk", "dd", "nl", "tac", "cut", "paste", "tee", "base64", "zcat", "jq",
-    "yq", "sort", "uniq", "diff", "cmp", "curl", "blame",
+    "yq", "sort", "uniq", "diff", "cmp", "curl", "blame", "wc",
 }
 SEARCHERS = {"grep", "egrep", "fgrep", "rg", "ag", "ack"}
 # These name a file without showing what is in it.
@@ -736,15 +743,17 @@ def glob_matches(name: str, pattern: str) -> bool:
     if name == pattern or not re.search(r"[*?[]", pattern):
         return name == pattern
     # As in a shell, `*` does not match a leading dot.
-    return fnmatch.fnmatchcase(name, pattern) and (name[:1] != "." or pattern[:1] == ".")
+    return fnmatch.fnmatchcase(name, pattern.replace("[^", "[!")) and (name[:1] != "." or pattern[:1] == ".")
 
 
 def is_credential(path: str) -> bool:
-    """True for a path (or glob) that is, or lies below, a CREDENTIALS entry, and for
-    the environment of a process, which can hold a token."""
-    if re.fullmatch(r"/proc/.+/environ", path):
-        return True
+    """True for a path (or glob) that is, or lies below, a CREDENTIALS entry, for the
+    environment of a process, which can hold a token, and for the links in /proc that
+    lead to all other files."""
     parts = path.split("/")
+    if parts[1:2] == ["proc"] and any(glob_matches(name, part) for part in parts[3:]
+                                  for name in ("environ", "root", "cwd")):
+        return True
     for entry in CREDENTIALS:
         wanted = entry.split("/")
         if len(parts) >= len(wanted) and all(map(glob_matches, wanted, parts)):
@@ -752,9 +761,40 @@ def is_credential(path: str) -> bool:
     return False
 
 
+def holds_credentials(path: str) -> bool:
+    """True for a folder (or glob) that has a credential somewhere below it."""
+    if re.match(r"/proc(?:/(?:self|thread-self|\d+|[^/]*[*?[][^/]*)(?:/.*)?)?$", path):
+        return True
+    parts = path.rstrip("/").split("/")
+    return any(len(parts) < len(wanted) and all(map(glob_matches, wanted, parts))
+               for wanted in (entry.split("/") for entry in CREDENTIALS))
+
+
+def expand_braces(word: str) -> list[str]:
+    """`a{b,c}` -> `ab`, `ac`. Quoted braces too: the quotes are gone by now."""
+    if len(word) > 2000:  # a text, not a path
+        return [word]
+    done, todo = [], [word]
+    while todo and len(done) + len(todo) < 100:
+        text = todo.pop()
+        for braces in re.finditer(r"\{([^{}]*)\}", text):
+            if "," in braces[1]:
+                todo += [text[:braces.start()] + part + text[braces.end():]
+                         for part in braces[1].split(",")]
+                break
+        else:
+            done.append(text)
+    return [word] if done == [word] else [os.path.expanduser(text) for text in done + todo]
+
+
 def candidate_paths(word: str, cwd: str) -> list[str]:
-    """Paths a word can stand for: itself, `--file=PATH`, `@PATH`."""
-    forms = {word, word.partition("=")[2]}
+    """Paths a word can stand for: itself, `--file=PATH`, `-f/PATH`, `@PATH`, `{A,B}`."""
+    forms = set()
+    for text in expand_braces(word):
+        forms |= {text, text.partition("=")[2]}
+        attached = re.match(r"-[A-Za-z]+(\.{0,2}/.*)", text, re.S)
+        if attached:
+            forms.add(attached[1])
     return [canonical(os.path.join(cwd, form.lstrip("@"))) for form in forms if form]
 
 
@@ -763,15 +803,101 @@ def reads_whole_tree(cmd: Command) -> bool:
         return True
     if cmd.name in FINDERS:
         return bool(EXEC_FLAGS & set(cmd.argv))
-    return cmd.name in ("cp", "scp", "grep", "egrep", "fgrep") and any(
-        re.match(r"-[A-Za-z]*[rRa]|--(?:recursive|archive|dereference-recursive)$", arg)
-        for arg in cmd.argv[1:])
+    if cmd.name == "git":  # these two also read folders outside a repository
+        return split_git(cmd)[1] in ("diff", "grep")
+    if cmd.name in ("grep", "egrep", "fgrep"):
+        recursive = r"-[A-Za-z0-9]*[rR]|--(?:dereference-)?recursive$|(?:--directories=)?recurse$"
+    elif cmd.name in ("cp", "scp", "diff"):
+        recursive = r"-[A-Za-z0-9]*[rRa]|--(?:recursive|archive)$"
+    else:
+        return False
+    return any(re.match(recursive, arg) for arg in cmd.argv[1:])
+
+
+# Options whose value is the next word. It is not a folder that the command reads.
+_SEARCH = {"-e", "-f", "-m", "-A", "-B", "-C", "--regexp", "--file", "--max-count",
+           "--after-context", "--before-context", "--context"}
+_GREP = _SEARCH | {"-d", "-D", "--directories", "--devices", "--include", "--exclude",
+                   "--exclude-dir", "--exclude-from", "--binary-files", "--label",
+                   "--group-separator"}
+_RG = _SEARCH | {"-g", "-t", "-T", "-j", "-M", "-r", "-E", "-d", *(f"--{name}" for name in (
+    "color colors context-separator dfa-size-limit encoding engine field-context-separator "
+    "field-match-separator generate glob hostname-bin hyperlink-format iglob ignore-file "
+    "max-columns max-depth maxdepth max-filesize path-separator pre pre-glob "
+    "regex-size-limit replace sort sortr threads type type-add type-clear type-not").split())}
+_COPY = {"-t", "-S", "--target-directory", "--suffix"}
+VALUE_OPTIONS = {
+    "grep": _GREP, "egrep": _GREP, "fgrep": _GREP, "rg": _RG, "ag": _SEARCH, "ack": _SEARCH,
+    "git grep": _SEARCH | {"--threads", "--max-depth"},
+    "git diff": {"-S", "-G", "-O"}, "cp": _COPY, "mv": _COPY,
+    "scp": {"-c", "-F", "-i", "-J", "-l", "-o", "-P", "-S"},
+    "rsync": {"-e", "-f", "--rsh", "--filter", "--include", "--exclude", "--include-from",
+              "--exclude-from"},
+    "tar": {"-C", "-f", "-T", "-X", "--directory", "--file", "--files-from", "--exclude"},
+    "zip": {"-x", "-i"}, "diff": {"-x", "-X", "-I", "-U", "-C", "-W", "--exclude"},
+}
+
+
+def value_option(arg: str, known: set) -> tuple[str, bool]:
+    """The option in `arg` that takes a value, or "", and whether the next word is it."""
+    if arg.startswith("--"):
+        option, equals, _ = arg.partition("=")
+        return (option, not equals) if option in known else ("", False)
+    for end, letter in enumerate(arg[1:], 2):
+        if f"-{letter}" in known:
+            return f"-{letter}", end == len(arg)
+    return "", False
+
+
+def read_folders(cmd: Command) -> list[str]:
+    """What a command reads with everything below it, as far as its words show: no
+    options and their values, no search pattern, and not the target of a copy."""
+    if not reads_whole_tree(cmd):
+        return []
+    name, args, folder = cmd.name, cmd.argv[1:], cmd.cwd
+    if name in FINDERS:
+        start = next(i for i, arg in enumerate(args) if arg in EXEC_FLAGS)
+        if args[start + 1:start + 2] and args[start + 1] in PATH_ONLY | {"ls"}:
+            return []
+        args = args[:start]
+    elif name == "git":
+        folder, sub, args = split_git(cmd)
+        name = f"git {sub}"
+    known, options, paths = VALUE_OPTIONS.get(name, set()), set(), []
+    words = iter(args)
+    for arg in words:
+        if arg == "--":
+            paths += [(word, folder) for word in words]
+        elif arg == "-" or not arg.startswith("-"):
+            paths.append((arg, folder))
+        else:
+            option, in_next = value_option(arg, known)
+            value = next(words, "") if in_next else arg.partition("=")[2]
+            options.add(option or arg)
+            if name == "tar" and option in ("-C", "--directory"):
+                folder = os.path.join(folder, value)
+    if cmd.name in SEARCHERS or name == "git grep":
+        if not options & {"-e", "-f", "--regexp", "--file", "--files"}:
+            paths = paths[1:]
+        # A search that names no file or folder reads the current one, or for some a pipe.
+        elsewhere = (cmd.piped_from and name in ("rg", "ag", "ack")
+                     or name == "git grep" and "--no-index" not in options
+                     or options & {"--version", "--help"}
+                     or name == "rg" and options & {"-V", "-h", "--type-list"})
+        if not paths and not elsewhere:
+            paths = [(".", folder)]
+    elif name in ("cp", "mv", "scp", "rsync") and not options & {"-t", "--target-directory"}:
+        paths = paths[:-1]
+    return [path for word, start in paths for path in candidate_paths(word, start)]
 
 
 def check_credentials(commands: list[Command]) -> None:
     def check(path: str) -> None:
         if is_credential(path):
             deny(f"{path} holds credentials; reading, copying or writing it is blocked.")
+
+    def deny_tree(path: str) -> None:
+        deny(f"{path} holds credentials among other files. Name the file or folder you need.")
 
     for cmd in commands:
         for target in cmd.redirects:
@@ -788,7 +914,7 @@ def check_credentials(commands: list[Command]) -> None:
             continue
         words = list(cmd.words)
         if cmd.name in SEARCHERS and not any(
-                re.match(r"-[A-Za-z]*[ef]|--(?:regexp|file|files)(?:=|$)", arg)
+                re.match(r"-[A-Za-z0-9]*[ef]|--(?:regexp|file|files)(?:=|$)", arg)
                 for arg in cmd.argv[1:]):
             args = iter(cmd.argv[1:])
             pattern = next((next(args, None) if arg == "--" else arg for arg in args
@@ -798,9 +924,12 @@ def check_credentials(commands: list[Command]) -> None:
         for word in words:
             for path in candidate_paths(word, cmd.cwd):
                 check(path)
-                if path in CREDENTIAL_PARENTS and reads_whole_tree(cmd):
-                    deny(f"{path} holds credentials among other files. Name the file or "
-                         f"folder you need, for example {path}/projects.")
+                if path in CREDENTIAL_PARENTS and cmd.name != "git" and reads_whole_tree(cmd):
+                    deny_tree(path)
+        for path in read_folders(cmd):
+            check(path)
+            if holds_credentials(path):
+                deny_tree(path)
         # Code for an interpreter: look for paths inside the text as well.
         if any(INTERPRETER.match(os.path.basename(w)) or w == "xargs" for w in cmd.words):
             for text in [*cmd.words, *cmd.input_texts()]:

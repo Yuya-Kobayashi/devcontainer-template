@@ -53,14 +53,16 @@ and the scope of the [GitHub token](#github-token).
   [auto mode](https://code.claude.com/docs/en/permission-modes.md), `claude -p`
   too, so unattended runs need no flag. Bypass mode is off: the flags that ask for
   it silently give auto mode. `--permission-mode plan` still works. In a
-  `claude -p` run, an action that auto mode blocks is not run, and three blocks in
-  a row or 20 in total end auto mode. A root-owned file in the image sets this. To
-  change it, edit `managed-settings.json` on the host and rebuild the container.
+  `claude -p` run, an action that auto mode blocks is not run and Claude carries on,
+  also after many blocks, so check that an unattended run did all its steps. A
+  root-owned file in the image sets this. To change it, edit `managed-settings.json`
+  on the host and rebuild the container.
 - **Deny rules** in `.claude/settings.json` cover `~/.ssh`, `~/.aws`, the gh config,
   `~/.netrc`, the Claude and Codex login files, the Gemini API key, and `/etc`. The
   rest of `~/.claude` stays readable, because memory and saved tool output are there.
 - **Bash guard** (`.claude/hooks/bash-guard.py`), for commands run by the Bash and
-  Monitor tools. It denies reading those credentials, printing the GitHub token or
+  Monitor tools. It denies reading those credentials, searching or copying a whole
+  folder that holds one, such as `~` or `~/.config`, printing the GitHub token or
   the Gemini API key, `sudo`, moving the main checkout off `main`, and creating, deleting,
   transferring, renaming, archiving or forking a repository with `gh`. `gh` and
   `git` may name only repositories of the `origin` owner and of the owners in
