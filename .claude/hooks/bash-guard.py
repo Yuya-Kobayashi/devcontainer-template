@@ -830,6 +830,10 @@ _RG = _SEARCH | {"-g", "-t", "-T", "-j", "-M", "-r", "-E", "-d", *(f"--{name}" f
     "field-match-separator generate glob hostname-bin hyperlink-format iglob ignore-file "
     "max-columns max-depth maxdepth max-filesize path-separator pre pre-glob "
     "regex-size-limit replace sort sortr threads type type-add type-clear type-not").split())}
+_FD = {"-c", "-C", "-d", "-e", "-E", "-j", "-o", "-S", "-t", *(f"--{name}" for name in (
+    "and base-directory batch-size changed-before changed-within color exact-depth exclude "
+    "extension format ignore-file max-buffer-time max-depth max-results min-depth newer older "
+    "owner path-separator search-path size threads type").split())}
 _COPY = {"-t", "-S", "--target-directory", "--suffix"}
 VALUE_OPTIONS = {
     "grep": _GREP, "egrep": _GREP, "fgrep": _GREP, "rg": _RG, "ag": _SEARCH, "ack": _SEARCH,
@@ -866,9 +870,17 @@ def finder_folders(cmd: Command) -> list[str]:
     if cmd.name == "find":
         named = [arg for arg in args if not re.match(r"-(?:[HLP-]|O\d*)$", arg)]
         implicit = not named or named[0][:1] in ("-", "(", "!")
-    else:  # `fd PATTERN FOLDER`; its option values are not told apart, so it can look named
-        implicit = len([arg for arg in args if arg[:1] != "-"]) < 2 and not any(
-            arg.startswith(("--search-path", "--base-directory")) for arg in args)
+    else:  # fd [PATTERN [FOLDER ...]]
+        named, words = [], iter(args)
+        for arg in words:
+            if arg == "--":
+                named += words
+            elif arg[:1] != "-":
+                named.append(arg)
+            elif value_option(arg, _FD)[1] is None:
+                next(words, "")
+        implicit = len(named) < 2 and not any(
+            arg.startswith(("--search-path", "--base-directory", "-C")) for arg in args)
     return [path for word in args + ["."] * implicit for path in candidate_paths(word, cmd.cwd)]
 
 
@@ -930,7 +942,8 @@ def check_credentials(commands: list[Command]) -> None:
     if not (names & READ_COMMANDS or any(map(INTERPRETER.match, names))):
         return
     for cmd in commands:
-        source = cmd.piped_from if "xargs" in cmd.words else None
+        by_xargs = any(os.path.basename(word) == "xargs" for word in cmd.words)
+        source = cmd.piped_from if by_xargs else None
         while source and cmd.name not in NAMES_ONLY | {"", "xargs"}:
             source.feeds_xargs, source = True, source.piped_from
     for cmd in commands:

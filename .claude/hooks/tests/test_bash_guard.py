@@ -439,6 +439,10 @@ CASES = [
         "find ~ -type f -print0 | xargs -0 cat",
         "find ~/.config | grep json | xargs grep token",
         "cd ~ && find -type f | xargs cat",
+        "find ~ -type f -print0 | /usr/bin/xargs -0 cat",
+        "cd ~ && fd --hidden -t f json -x cat",
+        "cd ~ && fd --hidden --max-depth 3 --type f json -x cat",
+        "cd ~ && fd -x cat",
     ], [
         "rg -e / src",
         "rg -t sh $HOME .devcontainer",
@@ -465,6 +469,7 @@ CASES = [
         "find ~ -type f -exec test -s {} \\; -exec ls {} +",
         "fd -e py -x wc -l",
         ("fd -e py . work -x wc -l", {"cwd": "@HOME@/work"}),
+        ("fd --hidden -t f json work -x cat", {"cwd": "@HOME@"}),
         "find ~ -name '*.log' | xargs ls -l",
         "find ~ -name '*.log' | xargs",
         "find . -name '*.py' | xargs grep -n token",
