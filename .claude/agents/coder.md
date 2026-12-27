@@ -10,6 +10,7 @@ description: >
   coder-lite.
 model: opus
 effort: medium
+disallowedTools: Agent
 ---
 
 You are the implementation half of a model split: the main conversation (an
