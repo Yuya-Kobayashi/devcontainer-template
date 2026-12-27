@@ -111,6 +111,7 @@ class Command:
         self.assigned: dict = {}        # NAME=value prefixes
         self.redirects: list[str] = []  # files named by `<` and `>`
         self.stdin: list[str] = []      # here-documents and here-strings
+        self.feeds_xargs = False        # xargs starts a reader with this output
 
     @property
     def name(self) -> str:
@@ -731,6 +732,7 @@ READ_COMMANDS = {
 SEARCHERS = {"grep", "egrep", "fgrep", "rg", "ag", "ack"}
 # These name a file without showing what is in it.
 PATH_ONLY = {"test", "[", "[[", "stat", "chmod", "chown", "mkdir", "touch", "rm"}
+NAMES_ONLY = PATH_ONLY | {"ls", "echo", "basename", "dirname", "du"}
 INTERPRETER = re.compile(r"(?:python[\d.]*|perl|ruby|node)$")
 
 
@@ -805,7 +807,7 @@ def reads_whole_tree(cmd: Command) -> bool:
     if cmd.name in ("rg", "ag", "ack", "tar", "zip", "rsync", "mv"):
         return True
     if cmd.name in FINDERS:
-        return bool(EXEC_FLAGS & set(cmd.argv))
+        return cmd.feeds_xargs or bool(EXEC_FLAGS & set(cmd.argv))
     if cmd.name == "git":  # these two also read folders outside a repository
         return split_git(cmd)[1] in ("diff", "grep")
     if cmd.name in ("grep", "egrep", "fgrep"):
@@ -828,9 +830,6 @@ _RG = _SEARCH | {"-g", "-t", "-T", "-j", "-M", "-r", "-E", "-d", *(f"--{name}" f
     "field-match-separator generate glob hostname-bin hyperlink-format iglob ignore-file "
     "max-columns max-depth maxdepth max-filesize path-separator pre pre-glob "
     "regex-size-limit replace sort sortr threads type type-add type-clear type-not").split())}
-_FD = {"-t", "-e", "-E", "-d", "-S", "-c", "-j", "-o", "--type", "--extension", "--exclude",
-       "--max-depth", "--min-depth", "--exact-depth", "--size", "--color", "--threads", "--owner",
-       "--changed-within", "--changed-before"}
 _COPY = {"-t", "-S", "--target-directory", "--suffix"}
 VALUE_OPTIONS = {
     "grep": _GREP, "egrep": _GREP, "fgrep": _GREP, "rg": _RG, "ag": _SEARCH, "ack": _SEARCH,
@@ -840,7 +839,7 @@ VALUE_OPTIONS = {
     "rsync": {"-e", "-f", "--rsh", "--filter", "--include", "--exclude", "--include-from",
               "--exclude-from"},
     "tar": {"-C", "-f", "-T", "-X", "--directory", "--file", "--files-from", "--exclude"},
-    "fd": _FD, "fdfind": _FD, "zip": {"-x", "-i"}, "diff": {"-x", "-X", "-I", "-U", "-C", "-W", "--exclude"},
+    "zip": {"-x", "-i"}, "diff": {"-x", "-X", "-I", "-U", "-C", "-W", "--exclude"},
 }
 
 
@@ -855,6 +854,24 @@ def value_option(arg: str, known: set) -> tuple[str, str | None]:
     return "", ""
 
 
+def finder_folders(cmd: Command) -> list[str]:
+    """Every word of `find` or `fd` before the first `-exec`, because a start folder can
+    also be the value of an option, and the current folder if no word is a start folder."""
+    args = cmd.argv[1:]
+    actions = [i for i, arg in enumerate(args) if arg in EXEC_FLAGS]
+    if not cmd.feeds_xargs and all(os.path.basename(args[i + 1]) in NAMES_ONLY
+                                   for i in actions if i + 1 < len(args)):
+        return []
+    args = args[:actions[0]] if actions else args
+    if cmd.name == "find":
+        named = [arg for arg in args if not re.match(r"-(?:[HLP-]|O\d*)$", arg)]
+        implicit = not named or named[0][:1] in ("-", "(", "!")
+    else:  # `fd PATTERN FOLDER`; its option values are not told apart, so it can look named
+        implicit = len([arg for arg in args if arg[:1] != "-"]) < 2 and not any(
+            arg.startswith(("--search-path", "--base-directory")) for arg in args)
+    return [path for word in args + ["."] * implicit for path in candidate_paths(word, cmd.cwd)]
+
+
 def read_folders(cmd: Command) -> list[str]:
     """What a command reads with everything below it, as far as its words show: no
     options and their values, no search pattern, and not the target of a copy."""
@@ -862,16 +879,8 @@ def read_folders(cmd: Command) -> list[str]:
         return []
     name, args, folder = cmd.name, cmd.argv[1:], cmd.cwd
     if name in FINDERS:
-        actions = [i for i, arg in enumerate(args) if arg in EXEC_FLAGS]
-        if all(os.path.basename(args[i + 1]) in PATH_ONLY | {"ls"}
-               for i in actions if i + 1 < len(args)):
-            return []
-        args = args[:actions[0]]
-        if name == "find":  # the start folders stand before the first test
-            args = [arg for arg in args if arg not in ("-H", "-L", "-P")]
-            tests = [i for i, arg in enumerate(args) if arg[:1] in ("-", "(", "!")]
-            args = args[:tests[0]] if tests else args
-    elif name == "git":
+        return finder_folders(cmd)
+    if name == "git":
         folder, sub, args = split_git(cmd)
         name = f"git {sub}"
     known, options, paths = VALUE_OPTIONS.get(name, set()), set(), []
@@ -887,10 +896,10 @@ def read_folders(cmd: Command) -> list[str]:
             options.add(option or arg)
             if name == "tar" and option in ("-C", "--directory"):
                 folder = os.path.join(folder, value)
-    if cmd.name in SEARCHERS or cmd.name in FINDERS or name == "git grep":
-        if name != "find" and not options & {"-e", "-f", "--regexp", "--file", "--files"}:
+    if cmd.name in SEARCHERS or name == "git grep":
+        if not options & {"-e", "-f", "--regexp", "--file", "--files"}:
             paths = paths[1:]
-        # Without a file or folder they read the current one, or some of them a pipe.
+        # A search that names no file or folder reads the current one, or for some a pipe.
         elsewhere = (cmd.piped_from and name in ("rg", "ag", "ack")
                      or name == "git grep" and "--no-index" not in options
                      or options & {"--version", "--help"}
@@ -920,6 +929,10 @@ def check_credentials(commands: list[Command]) -> None:
     names = {os.path.basename(word) for cmd in commands for word in cmd.words}
     if not (names & READ_COMMANDS or any(map(INTERPRETER.match, names))):
         return
+    for cmd in commands:
+        source = cmd.piped_from if "xargs" in cmd.words else None
+        while source and cmd.name not in NAMES_ONLY | {"", "xargs"}:
+            source.feeds_xargs, source = True, source.piped_from
     for cmd in commands:
         if cmd.name in PATH_ONLY:
             continue
