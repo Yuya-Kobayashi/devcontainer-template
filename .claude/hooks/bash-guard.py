@@ -701,7 +701,8 @@ def check_branch_change(sub: str, args: list, tree: str) -> None:
 # there too, and the agents have to be able to read those.
 CREDENTIALS = ["/etc/sudoers", "/etc/sudoers.d", "/etc/shadow"]
 # Directories that hold a credential file among other things. Naming a file or
-# folder inside them is fine; copying or searching all of them is not.
+# folder inside them is fine; copying or searching all of them is not, and neither is
+# writing a whole folder into them. For the folders above, see holds_credentials.
 CREDENTIAL_PARENTS = []
 for _home in sorted({HOME, os.path.realpath(HOME)}):
     CREDENTIALS += [f"{_home}/{_path}" for _path in (".ssh", ".aws", ".config/gh", ".netrc")]
@@ -719,7 +720,7 @@ READ_COMMANDS = {
     "scp", "tar", "zip", "grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "fd",
     "fdfind", "ls", "xxd", "hexdump", "od", "strings", "openssl", "sed", "awk", "gawk",
     "mawk", "nawk", "dd", "nl", "tac", "cut", "paste", "tee", "base64", "zcat", "jq",
-    "yq", "sort", "uniq", "diff", "cmp", "curl", "blame",
+    "yq", "sort", "uniq", "diff", "cmp", "curl", "blame", "wc",
 }
 SEARCHERS = {"grep", "egrep", "fgrep", "rg", "ag", "ack"}
 # These name a file without showing what is in it.
@@ -740,9 +741,10 @@ def glob_matches(name: str, pattern: str) -> bool:
 
 
 def is_credential(path: str) -> bool:
-    """True for a path (or glob) that is, or lies below, a CREDENTIALS entry, and for
-    the environment of a process, which can hold a token."""
-    if re.fullmatch(r"/proc/.+/environ", path):
+    """True for a path (or glob) that is, or lies below, a CREDENTIALS entry, for the
+    environment of a process, which can hold a token, and for the links in /proc that
+    lead to all other files."""
+    if re.fullmatch(r"/proc/.+/(?:environ|(?:root|cwd)(?:/.*)?)", path):
         return True
     parts = path.split("/")
     for entry in CREDENTIALS:
@@ -750,6 +752,15 @@ def is_credential(path: str) -> bool:
         if len(parts) >= len(wanted) and all(map(glob_matches, wanted, parts)):
             return True
     return False
+
+
+def holds_credentials(path: str) -> bool:
+    """True for a folder (or glob) that has a credential somewhere below it."""
+    if re.match(r"/proc(?:/|$)", path):
+        return True
+    parts = path.rstrip("/").split("/")
+    return any(len(parts) < len(wanted) and all(map(glob_matches, wanted, parts))
+               for wanted in (entry.split("/") for entry in CREDENTIALS))
 
 
 def candidate_paths(word: str, cwd: str) -> list[str]:
@@ -763,15 +774,30 @@ def reads_whole_tree(cmd: Command) -> bool:
         return True
     if cmd.name in FINDERS:
         return bool(EXEC_FLAGS & set(cmd.argv))
-    return cmd.name in ("cp", "scp", "grep", "egrep", "fgrep") and any(
+    if cmd.name == "git":  # these two also read folders outside a repository
+        return bool({"diff", "grep"} & set(cmd.argv))
+    return cmd.name in ("cp", "scp", "grep", "egrep", "fgrep", "diff") and any(
         re.match(r"-[A-Za-z]*[rRa]|--(?:recursive|archive|dereference-recursive)$", arg)
         for arg in cmd.argv[1:])
+
+
+def copy_target(cmd: Command) -> str | None:
+    """The word that a copy writes to: a folder there is not read."""
+    if cmd.name not in ("cp", "mv", "scp", "rsync") or any(
+            re.match(r"-[A-Za-z]*t|--target-directory", arg) for arg in cmd.argv[1:]):
+        return None
+    return cmd.argv[-1]
 
 
 def check_credentials(commands: list[Command]) -> None:
     def check(path: str) -> None:
         if is_credential(path):
             deny(f"{path} holds credentials; reading, copying or writing it is blocked.")
+
+    def check_tree(path: str) -> None:
+        if path in CREDENTIAL_PARENTS or holds_credentials(path):
+            deny(f"{path} holds credentials among other files. Name the file or folder "
+                 "you need.")
 
     for cmd in commands:
         for target in cmd.redirects:
@@ -798,9 +824,14 @@ def check_credentials(commands: list[Command]) -> None:
         for word in words:
             for path in candidate_paths(word, cmd.cwd):
                 check(path)
-                if path in CREDENTIAL_PARENTS and reads_whole_tree(cmd):
-                    deny(f"{path} holds credentials among other files. Name the file or "
-                         f"folder you need, for example {path}/projects.")
+                if reads_whole_tree(cmd) and (path in CREDENTIAL_PARENTS
+                                              or word != copy_target(cmd)):
+                    check_tree(path)
+        # A search that names no file or folder reads the current one.
+        if (cmd.name in SEARCHERS and reads_whole_tree(cmd) and not cmd.piped_from
+                and not any(os.path.exists(os.path.join(cmd.cwd, word)) for word in words)):
+            check(canonical(cmd.cwd))
+            check_tree(canonical(cmd.cwd))
         # Code for an interpreter: look for paths inside the text as well.
         if any(INTERPRETER.match(os.path.basename(w)) or w == "xargs" for w in cmd.words):
             for text in [*cmd.words, *cmd.input_texts()]:

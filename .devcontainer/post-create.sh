@@ -121,7 +121,7 @@ install_antigravity() (
     '.assets[] | select(.name == $file) | .browser_download_url' "$dir/release.json")"
   sum="$(jq -er --arg file "$file" \
     '.assets[] | select(.name == $file) | .digest | capture("^sha256:(?<sum>[0-9a-f]{64})$").sum' "$dir/release.json")"
-  curl -fsSL --retry 3 -m 900 -o "$dir/$file" "$url"
+  curl -fsSL --retry 3 --retry-max-time 300 -m 900 -o "$dir/$file" "$url"
   echo "$sum  $dir/$file" | sha256sum --check --quiet
   tar -xzf "$dir/$file" -C "$dir" antigravity
   install -D -m 0755 "$dir/antigravity" "$HOME/.local/share/antigravity/antigravity"
