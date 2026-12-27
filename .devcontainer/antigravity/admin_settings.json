@@ -1,0 +1,15 @@
+{
+  "agentControls": {
+    "permissionPreset": "default"
+  },
+  "mcpControls": {
+    "mcpEnabled": false
+  },
+  "pluginControls": {
+    "pluginsDisabled": true
+  },
+  "featureControls": {
+    "remoteControlEnabled": false,
+    "remoteAgentsEnabled": false
+  }
+}

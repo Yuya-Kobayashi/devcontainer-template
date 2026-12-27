@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks on the project and managed Claude Code settings. Run with plain python3."""
+"""Checks on the settings of Claude Code and Antigravity. Run with plain python3."""
 import json
 import re
 import sys
@@ -33,6 +33,13 @@ def main() -> int:
             problems.append(f"{name}: needs one bash-guard hook with onFailure: block")
     if len(set(map(frozenset, file_rules.values()))) != 1:
         problems.append("the two files deny different paths")
+    antigravity = json.loads((ROOT / ".devcontainer/antigravity/settings.json").read_text())
+    protected = set(re.findall(r"read_file\((.*?)\)", " ".join(antigravity["permissions"]["deny"])))
+    # Antigravity takes neither `~` nor `**`: it would silently protect nothing. A
+    # file that it may not read, it may not write either.
+    expected = {re.sub(r"^Read\(/?(.*?)(/\*\*)?\)$", r"\1", rule).replace("~", "/home/vscode")
+                for rule in file_rules[".claude/settings.json"] if rule.startswith("Read(")}
+    problems += [f"Antigravity may read {path}" for path in sorted(expected - protected)]
     print("\n".join(f"FAIL {problem}" for problem in problems) or "settings: all passed")
     return 1 if problems else 0
 

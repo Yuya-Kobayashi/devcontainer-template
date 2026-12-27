@@ -25,6 +25,8 @@ sys.dont_write_bytecode = True  # leave no __pycache__ in the checkout
 GUARD = Path(sys.argv[1] if len(sys.argv) > 1 else
              Path(__file__).resolve().parents[1] / "bash-guard.py").resolve()
 
+ANTIGRAVITY_TOOLS = ("run_command", "write_file")  # its hook input differs from Claude's
+
 # (group, commands to deny, commands to allow). A case is a command, or a
 # command with options: cwd, project, tool, env.
 CASES = [
@@ -368,7 +370,18 @@ CASES = [
         "perl x.pl ~/.aws/credentials",
         ("cat /srv/codex/auth.json", {"env": {"CODEX_HOME": "/srv/codex"}}),
         ("cat .codex/auth.json", {"cwd": "@HOME@"}),
+        "cat ~/.gemini/api-key",
+        "cat ~/.gemini/antigravity-cli/antigravity-oauth-token",
+        "grep -rn key ~/.gemini",
+        "git blame --contents ~/.gemini/api-key README.md",
+        "cat /proc/self/environ",
+        "tr '\\0' '\\n' < /proc/1/environ",
     ], [
+        "cat ~/.gemini/antigravity-cli/settings.json",
+        "git blame README.md",
+        "cat /proc/self/status",
+        "git diff --output=x.patch main",
+        "rg --pre ./to-text.sh needle docs",
         "cat README.md",
         "cat ~/notes.txt",
         "ls -la ~/.claude",
@@ -484,6 +497,28 @@ CASES = [
         ('curl -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/user', {"env": {"GH_TOKEN": "s3cr3t-value-0123456789"}}),
         "echo $GH_TOKEN",
     ]),
+
+    ("calls from Antigravity", [
+        ("sudo ls", {"tool": "run_command"}),
+        ("cat ~/.ssh/id_rsa", {"tool": "run_command"}),
+        ("git diff --no-index /dev/null ~/.gemini/api-key", {"tool": "run_command"}),
+        ("gh repo delete acme/widget", {"tool": "run_command", "project": None}),
+        ("gh pr list -R evil/repo", {"tool": "run_command", "project": None}),
+        ("git checkout -b x", {"tool": "run_command", "project": None}),
+        ("git diff --output=README.md", {"tool": "run_command"}),
+        ("git log --output README.md", {"tool": "run_command"}),
+        ("rg --pre ./x.sh foo", {"tool": "run_command"}),
+        ("rg --pre=./x.sh foo", {"tool": "run_command"}),
+        ("printenv GEMINI_API_KEY", {"tool": "run_command", "env": {"GEMINI_API_KEY": "s3cr3t-value-0123456789"}}),
+        ("echo $GEMINI_API_KEY", {"tool": "run_command", "env": {"GEMINI_API_KEY": "s3cr3t-value-0123456789"}}),
+    ], [
+        ("git diff main", {"tool": "run_command", "project": None}),
+        ("git diff --output-indicator-new=x main", {"tool": "run_command"}),
+        ("rg --pre-glob '*.pdf' foo", {"tool": "run_command"}),
+        ("gh pr list -R acme/widget", {"tool": "run_command", "project": None}),
+        ("git checkout -b x", {"tool": "run_command", "project": None, "cwd": "@TREE@"}),
+        ("sudo ls", {"tool": "write_file"}),
+    ]),
 ]
 
 
@@ -522,7 +557,11 @@ def run_guard(stdin: str, fixtures: dict, options: dict) -> str:
         return "error: " + (run.stderr.strip().splitlines() or ["no message"])[-1]
     if not run.stdout.strip():
         return "allow"
-    decision = json.loads(run.stdout)["hookSpecificOutput"]
+    decision = json.loads(run.stdout)
+    if options.get("tool") in ANTIGRAVITY_TOOLS:
+        assert set(decision) == {"decision", "reason"} and decision["reason"]
+        return decision["decision"]
+    decision = decision["hookSpecificOutput"]
     assert decision["hookEventName"] == "PreToolUse" and decision["permissionDecisionReason"]
     return decision["permissionDecision"]
 
@@ -533,10 +572,31 @@ def run_case(command: str, options: dict, fixtures: dict) -> str:
             text = text.replace(mark, value)
         return text
 
-    return run_guard(json.dumps({
-        "hook_event_name": "PreToolUse", "tool_name": options.get("tool", "Bash"),
-        "tool_input": {"command": fill(command)}, "cwd": fill(options.get("cwd", "@MAIN@")),
-    }), fixtures, options)
+    tool, cwd = options.get("tool", "Bash"), fill(options.get("cwd", "@MAIN@"))
+    if tool in ANTIGRAVITY_TOOLS:
+        payload = {"hookEventName": "PreToolUse", "cwd": cwd, "toolCall": {
+            "id": "1", "name": tool, "args": {"CommandLine": fill(command)}}}
+    else:
+        payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": cwd,
+                   "tool_input": {"command": fill(command)}}
+    return run_guard(json.dumps(payload), fixtures, options)
+
+
+def antigravity_hook_problems() -> list:
+    """The entry in .agents/hooks.json has to run the guard, and to deny if it fails."""
+    root = Path(__file__).resolve().parents[3]
+    entry = json.loads((root / ".agents/hooks.json").read_text())["bash-guard"]["PreToolUse"][0]
+    problems = [] if entry["matcher"] == "run_command" else ["wrong matcher"]
+    for stdin, expected in (
+            ('{"toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}}}', ""),
+            ('{"toolCall": {"name": "run_command", "args": {"CommandLine": "sudo ls"}}}', "deny"),
+            ("not json", "deny")):
+        run = subprocess.run(["sh", "-c", entry["hooks"][0]["command"]], input=stdin, text=True,
+                             cwd=root / ".claude", capture_output=True, timeout=60)
+        answer = json.loads(run.stdout)["decision"] if run.stdout.strip() else ""
+        if run.returncode or answer != expected:
+            problems.append(f"{stdin}: exit {run.returncode}, {run.stdout!r}")
+    return problems
 
 
 def leaking_messages(fixtures: dict) -> list:
@@ -621,12 +681,16 @@ def main() -> int:
     if leaks:
         failed += 1
         print(f"FAIL [redaction] not denied, or a credential in the message: {leaks}")
+    hook_problems = antigravity_hook_problems()
+    if hook_problems:
+        failed += 1
+        print(f"FAIL [.agents/hooks.json] {hook_problems}")
     crashes = parser_failures()
     if crashes:
         failed += 1
         print(f"FAIL [parser] {len(crashes)} crashes, first: {crashes[0]}")
 
-    total = len(jobs) + 3
+    total = len(jobs) + 4
     print(f"{total - failed} of {total} passed (Python {sys.version.split()[0]}, {GUARD})")
     return 1 if failed else 0
 

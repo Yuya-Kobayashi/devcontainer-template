@@ -1,0 +1,15 @@
+{
+  "bash-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "command": "g=/usr/local/lib/devc/bash-guard.py; [ -f \"$g\" ] || g=\"$(git rev-parse --show-toplevel)/.claude/hooks/bash-guard.py\"; python3 -I \"$g\" || echo '{\"decision\":\"deny\",\"reason\":\"The Bash guard failed, so no command can run.\"}'",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
