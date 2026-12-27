@@ -719,7 +719,7 @@ READ_COMMANDS = {
     "scp", "tar", "zip", "grep", "egrep", "fgrep", "rg", "ag", "ack", "find", "fd",
     "fdfind", "ls", "xxd", "hexdump", "od", "strings", "openssl", "sed", "awk", "gawk",
     "mawk", "nawk", "dd", "nl", "tac", "cut", "paste", "tee", "base64", "zcat", "jq",
-    "yq", "sort", "uniq", "diff", "cmp", "curl",
+    "yq", "sort", "uniq", "diff", "cmp", "curl", "blame",
 }
 SEARCHERS = {"grep", "egrep", "fgrep", "rg", "ag", "ack"}
 # These name a file without showing what is in it.
@@ -740,7 +740,10 @@ def glob_matches(name: str, pattern: str) -> bool:
 
 
 def is_credential(path: str) -> bool:
-    """True for a path (or glob) that is, or lies below, a CREDENTIALS entry."""
+    """True for a path (or glob) that is, or lies below, a CREDENTIALS entry, and for
+    the environment of a process, which can hold a token."""
+    if re.fullmatch(r"/proc/.+/environ", path):
+        return True
     parts = path.split("/")
     for entry in CREDENTIALS:
         wanted = entry.split("/")
@@ -807,6 +810,18 @@ def check_credentials(commands: list[Command]) -> None:
                         check(canonical(path))
 
 
+# --- Options that turn a read-only command into something else ----------------
+
+def check_unapproved(cmd: Command) -> None:
+    """Antigravity runs a list of read-only commands without asking (see
+    .devcontainer/antigravity/settings.json) and knows nothing about their options."""
+    options = {arg.partition("=")[0] for arg in cmd.argv[1:]}
+    if cmd.name == "git" and "--output" in options:
+        deny("`git --output` writes a file. Leave it out and read the output.")
+    if cmd.name == "rg" and options & {"--pre", "--hostname-bin"}:
+        deny("this option of `rg` starts another program. Leave it out.")
+
+
 # --- Token output -------------------------------------------------------------
 
 TOKEN_VARIABLES = {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
@@ -868,6 +883,8 @@ def check_commands(text: str, cwd: str) -> None:
             check_gh(cmd)
         elif cmd.name == "git":
             check_git(cmd)
+        if FROM_ANTIGRAVITY:
+            check_unapproved(cmd)
     check_credentials(commands)
     check_token_output(commands)
 

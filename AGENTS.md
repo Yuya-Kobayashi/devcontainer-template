@@ -166,7 +166,18 @@ session's level. `orchestrator` pins neither model nor effort on purpose: it is
 the main session, so the session's own model and `modelSettings` apply.
 Never set `CLAUDE_CODE_EFFORT_LEVEL`: it overrides both.
 
-### Second opinion from Gemini
+### Main-loop token use
+
+Cost is mostly context size times turns, so keep both small:
+
+- Batch independent tool calls in one turn.
+- Print only what you need: counts, filtered lines, line ranges. Send bulky
+  output to a file; Bash output over `bashOutputMaxChars` (settings.json) is
+  cut to a preview plus a file path.
+- Ask agents for short reports: conclusions and `file:line` references.
+- Start a new session for unrelated work instead of carrying old context.
+
+## Second opinion from Gemini
 
 `agy` runs Google's Antigravity in the container. Use it when the user asks for it
 or for a second opinion from another model: every call is billed to the user's
@@ -180,17 +191,6 @@ The agent (`.agents/agents/reviewer.md`) can read and run a few read-only comman
 not edit. A command that is not allowed ends the run without an answer, and `agy`
 still exits with 0, so check that there is one. Verify its findings before acting
 on them. Never add `--dangerously-skip-permissions`.
-
-### Main-loop token use
-
-Cost is mostly context size times turns, so keep both small:
-
-- Batch independent tool calls in one turn.
-- Print only what you need: counts, filtered lines, line ranges. Send bulky
-  output to a file; Bash output over `bashOutputMaxChars` (settings.json) is
-  cut to a preview plus a file path.
-- Ask agents for short reports: conclusions and `file:line` references.
-- Start a new session for unrelated work instead of carrying old context.
 
 ## Shared cache vs. corpus
 

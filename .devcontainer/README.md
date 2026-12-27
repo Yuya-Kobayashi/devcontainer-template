@@ -57,11 +57,11 @@ and the scope of the [GitHub token](#github-token).
   a row or 20 in total end auto mode. A root-owned file in the image sets this. To
   change it, edit `managed-settings.json` on the host and rebuild the container.
 - **Deny rules** in `.claude/settings.json` cover `~/.ssh`, `~/.aws`, the gh config,
-  `~/.netrc`, the Claude and Codex login files, and `/etc`. The rest of `~/.claude`
-  stays readable, because memory and saved tool output are there.
+  `~/.netrc`, the Claude and Codex login files, the Gemini API key, and `/etc`. The
+  rest of `~/.claude` stays readable, because memory and saved tool output are there.
 - **Bash guard** (`.claude/hooks/bash-guard.py`), for commands run by the Bash and
-  Monitor tools. It denies reading those credentials, printing the GitHub token,
-  `sudo`, moving the main checkout off `main`, and creating, deleting,
+  Monitor tools. It denies reading those credentials, printing the GitHub token or
+  the Gemini API key, `sudo`, moving the main checkout off `main`, and creating, deleting,
   transferring, renaming, archiving or forking a repository with `gh`. `gh` and
   `git` may name only repositories of the `origin` owner and of the owners in
   `$BASH_GUARD_ALLOWED_OWNERS` (comma-separated). If `origin` is not on github.com
@@ -84,14 +84,16 @@ Antigravity's own auto mode needs a sandbox that cannot start in this container,
   anything else. In an `agy -p` run, anything else ends the run without an answer,
   and `agy` still exits with 0.
 - **Denied** are the same credential files as for Claude, and the Bash guard checks
-  its commands too (`.agents/hooks.json`). Paths in this file must be absolute:
-  Antigravity does not expand `~`.
+  its commands too (`.agents/hooks.json`). It also refuses the options of allowed
+  commands that write a file or start a program. Paths in `settings.json` must be
+  absolute: Antigravity does not expand `~`.
 - **`--dangerously-skip-permissions`** approves file edits, but no commands outside
   the list. `antigravity/admin_settings.json` sets this, and turns off plugins, MCP
   servers and remote control.
 
-The rules are root-owned in the image: edit them on the host and rebuild the
-container. The Bash guard is the exception, because its entry is in the workspace.
+Like Claude's rules, these prevent mistakes and are not a security boundary. They are
+root-owned in the image: edit them on the host and rebuild the container. Only the
+entry that starts the Bash guard is in the workspace.
 
 ### What the sandbox does not cover
 
@@ -178,8 +180,8 @@ hosts, so a Google AI subscription cannot be used here. The key is billed per us
 
 3. Try it: `agy --agent reviewer -p "What is this repository for?"`
 
-`agy` passes the key to Antigravity only, so other programs in the container do not
-get it from their environment. To remove it, delete `~/.gemini/api-key`, and the key
+`agy` passes the key to Antigravity and the commands that it runs, not to Claude,
+Codex or your shell. To remove it, delete `~/.gemini/api-key`, and the key
 itself in AI Studio.
 
 ## Adding an allowed domain

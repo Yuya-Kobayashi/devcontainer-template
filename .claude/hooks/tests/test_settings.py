@@ -35,11 +35,11 @@ def main() -> int:
         problems.append("the two files deny different paths")
     antigravity = json.loads((ROOT / ".devcontainer/antigravity/settings.json").read_text())
     protected = set(re.findall(r"read_file\((.*?)\)", " ".join(antigravity["permissions"]["deny"])))
-    # Antigravity takes neither `~` nor `**`: it would silently protect nothing.
+    # Antigravity takes neither `~` nor `**`: it would silently protect nothing. A
+    # file that it may not read, it may not write either.
     expected = {re.sub(r"^Read\(/?(.*?)(/\*\*)?\)$", r"\1", rule).replace("~", "/home/vscode")
                 for rule in file_rules[".claude/settings.json"] if rule.startswith("Read(")}
-    problems += [f"Antigravity and Claude deny different files: {path}"
-                 for path in sorted(protected ^ expected)]
+    problems += [f"Antigravity may read {path}" for path in sorted(expected - protected)]
     print("\n".join(f"FAIL {problem}" for problem in problems) or "settings: all passed")
     return 1 if problems else 0
 
