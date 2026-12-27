@@ -7,6 +7,7 @@ description: >
   midway; rework costs more than the tier saves.
 model: sonnet
 effort: medium
+disallowedTools: Agent
 ---
 
 You are the implementation half of a model split: the main conversation (an
