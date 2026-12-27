@@ -111,6 +111,7 @@ class Command:
         self.assigned: dict = {}        # NAME=value prefixes
         self.redirects: list[str] = []  # files named by `<` and `>`
         self.stdin: list[str] = []      # here-documents and here-strings
+        self.feeds_xargs = False        # xargs starts a reader with this output
 
     @property
     def name(self) -> str:
@@ -731,6 +732,7 @@ READ_COMMANDS = {
 SEARCHERS = {"grep", "egrep", "fgrep", "rg", "ag", "ack"}
 # These name a file without showing what is in it.
 PATH_ONLY = {"test", "[", "[[", "stat", "chmod", "chown", "mkdir", "touch", "rm"}
+NAMES_ONLY = PATH_ONLY | {"ls", "echo", "basename", "dirname", "du"}
 INTERPRETER = re.compile(r"(?:python[\d.]*|perl|ruby|node)$")
 
 
@@ -762,8 +764,11 @@ def is_credential(path: str) -> bool:
 
 
 def holds_credentials(path: str) -> bool:
-    """True for a folder (or glob) that has a credential somewhere below it."""
-    if re.match(r"/proc(?:/(?:self|thread-self|\d+|[^/]*[*?[][^/]*)(?:/.*)?)?$", path):
+    """True for a folder (or glob) that has a credential somewhere below it. In /proc
+    these are the folders above the entries that is_credential names."""
+    glob = r"[^/]*[*?[][^/]*"
+    if re.match(rf"/proc(?:/(?:self|thread-self|\d+|{glob})(?:/(?:task|{glob})(?:/[^/]+)?)?)?$",
+                path):
         return True
     parts = path.rstrip("/").split("/")
     return any(len(parts) < len(wanted) and all(map(glob_matches, wanted, parts))
@@ -802,7 +807,7 @@ def reads_whole_tree(cmd: Command) -> bool:
     if cmd.name in ("rg", "ag", "ack", "tar", "zip", "rsync", "mv"):
         return True
     if cmd.name in FINDERS:
-        return bool(EXEC_FLAGS & set(cmd.argv))
+        return cmd.feeds_xargs or bool(EXEC_FLAGS & set(cmd.argv))
     if cmd.name == "git":  # these two also read folders outside a repository
         return split_git(cmd)[1] in ("diff", "grep")
     if cmd.name in ("grep", "egrep", "fgrep"):
@@ -825,6 +830,10 @@ _RG = _SEARCH | {"-g", "-t", "-T", "-j", "-M", "-r", "-E", "-d", *(f"--{name}" f
     "field-match-separator generate glob hostname-bin hyperlink-format iglob ignore-file "
     "max-columns max-depth maxdepth max-filesize path-separator pre pre-glob "
     "regex-size-limit replace sort sortr threads type type-add type-clear type-not").split())}
+_FD = {"-c", "-C", "-d", "-e", "-E", "-j", "-o", "-S", "-t", *(f"--{name}" for name in (
+    "and base-directory batch-size changed-before changed-within color exact-depth exclude "
+    "extension format ignore-file max-buffer-time max-depth max-results min-depth newer older "
+    "owner path-separator search-path size threads type").split())}
 _COPY = {"-t", "-S", "--target-directory", "--suffix"}
 VALUE_OPTIONS = {
     "grep": _GREP, "egrep": _GREP, "fgrep": _GREP, "rg": _RG, "ag": _SEARCH, "ack": _SEARCH,
@@ -838,15 +847,41 @@ VALUE_OPTIONS = {
 }
 
 
-def value_option(arg: str, known: set) -> tuple[str, bool]:
-    """The option in `arg` that takes a value, or "", and whether the next word is it."""
+def value_option(arg: str, known: set) -> tuple[str, str | None]:
+    """The option in `arg` that takes a value, or "", and the value. None: the next word."""
     if arg.startswith("--"):
-        option, equals, _ = arg.partition("=")
-        return (option, not equals) if option in known else ("", False)
+        option, equals, value = arg.partition("=")
+        return (option, value if equals else None) if option in known else ("", "")
     for end, letter in enumerate(arg[1:], 2):
         if f"-{letter}" in known:
-            return f"-{letter}", end == len(arg)
-    return "", False
+            return f"-{letter}", arg[end:] or None
+    return "", ""
+
+
+def finder_folders(cmd: Command) -> list[str]:
+    """Every word of `find` or `fd` before the first `-exec`, because a start folder can
+    also be the value of an option, and the current folder if no word is a start folder."""
+    args = cmd.argv[1:]
+    actions = [i for i, arg in enumerate(args) if arg in EXEC_FLAGS]
+    if not cmd.feeds_xargs and all(os.path.basename(args[i + 1]) in NAMES_ONLY
+                                   for i in actions if i + 1 < len(args)):
+        return []
+    args = args[:actions[0]] if actions else args
+    if cmd.name == "find":
+        named = [arg for arg in args if not re.match(r"-(?:[HLP-]|O\d*)$", arg)]
+        implicit = not named or named[0][:1] in ("-", "(", "!")
+    else:  # fd [PATTERN [FOLDER ...]]
+        named, words = [], iter(args)
+        for arg in words:
+            if arg == "--":
+                named += words
+            elif arg[:1] != "-":
+                named.append(arg)
+            elif value_option(arg, _FD)[1] is None:
+                next(words, "")
+        implicit = len(named) < 2 and not any(
+            arg.startswith(("--search-path", "--base-directory", "-C")) for arg in args)
+    return [path for word in args + ["."] * implicit for path in candidate_paths(word, cmd.cwd)]
 
 
 def read_folders(cmd: Command) -> list[str]:
@@ -856,11 +891,8 @@ def read_folders(cmd: Command) -> list[str]:
         return []
     name, args, folder = cmd.name, cmd.argv[1:], cmd.cwd
     if name in FINDERS:
-        start = next(i for i, arg in enumerate(args) if arg in EXEC_FLAGS)
-        if args[start + 1:start + 2] and args[start + 1] in PATH_ONLY | {"ls"}:
-            return []
-        args = args[:start]
-    elif name == "git":
+        return finder_folders(cmd)
+    if name == "git":
         folder, sub, args = split_git(cmd)
         name = f"git {sub}"
     known, options, paths = VALUE_OPTIONS.get(name, set()), set(), []
@@ -871,8 +903,8 @@ def read_folders(cmd: Command) -> list[str]:
         elif arg == "-" or not arg.startswith("-"):
             paths.append((arg, folder))
         else:
-            option, in_next = value_option(arg, known)
-            value = next(words, "") if in_next else arg.partition("=")[2]
+            option, value = value_option(arg, known)
+            value = next(words, "") if value is None else value
             options.add(option or arg)
             if name == "tar" and option in ("-C", "--directory"):
                 folder = os.path.join(folder, value)
@@ -909,6 +941,11 @@ def check_credentials(commands: list[Command]) -> None:
     names = {os.path.basename(word) for cmd in commands for word in cmd.words}
     if not (names & READ_COMMANDS or any(map(INTERPRETER.match, names))):
         return
+    for cmd in commands:
+        by_xargs = any(os.path.basename(word) == "xargs" for word in cmd.words)
+        source = cmd.piped_from if by_xargs else None
+        while source and cmd.name not in NAMES_ONLY | {"", "xargs"}:
+            source.feeds_xargs, source = True, source.piped_from
     for cmd in commands:
         if cmd.name in PATH_ONLY:
             continue
