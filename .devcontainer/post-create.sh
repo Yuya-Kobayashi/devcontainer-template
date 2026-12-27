@@ -6,7 +6,7 @@ set -euo pipefail
 
 # The image creates these directories owned by vscode, and new volumes inherit
 # that. Stop here if one is not writable, rather than fail obscurely later.
-for dir in "$HOME/.claude" "$HOME/.codex" "$HOME/.config/gh" "$HOME/.cache"; do
+for dir in "$HOME/.claude" "$HOME/.codex" "$HOME/.gemini" "$HOME/.config/gh" "$HOME/.cache"; do
   if [ ! -w "$dir" ]; then
     echo "error: $dir is not writable by $(id -un); see 'Extra volumes' in .devcontainer/README.md" >&2
     exit 1
@@ -100,6 +100,40 @@ if [ ! -x "$HOME/.local/bin/claude" ]; then
          "(claude.ai unreachable or missing from the egress allowlist?);" \
          "aborting container create" >&2
     exit 1
+  fi
+fi
+
+# Install Antigravity's latest release, checked against the SHA-256 that GitHub
+# lists for the file. /usr/local/bin/agy starts it. The container is usable
+# without it, so a failure is only a warning.
+install_antigravity() (
+  set -e
+  case "$(uname -m)" in
+    aarch64|arm64) file=agy_cli_linux_arm64.tar.gz ;;
+    x86_64) file=agy_cli_linux_x64.tar.gz ;;
+    *) echo "error: no Antigravity release for $(uname -m)" >&2; exit 1 ;;
+  esac
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+  curl -fsSL --retry 3 -m 60 -o "$dir/release.json" \
+    https://api.github.com/repos/google-antigravity/antigravity-cli/releases/latest
+  url="$(jq -er --arg file "$file" \
+    '.assets[] | select(.name == $file) | .browser_download_url' "$dir/release.json")"
+  sum="$(jq -er --arg file "$file" \
+    '.assets[] | select(.name == $file) | .digest | capture("^sha256:(?<sum>[0-9a-f]{64})$").sum' "$dir/release.json")"
+  curl -fsSL --retry 3 -m 900 -o "$dir/$file" "$url"
+  echo "$sum  $dir/$file" | sha256sum --check --quiet
+  tar -xzf "$dir/$file" -C "$dir" antigravity
+  install -D -m 0755 "$dir/antigravity" "$HOME/.local/share/antigravity/antigravity"
+)
+if [ ! -x "$HOME/.local/share/antigravity/antigravity" ]; then
+  # Not `if ! install_antigravity`: bash ignores `set -e` inside a condition.
+  set +e
+  install_antigravity
+  installed=$?
+  set -e
+  if [ "$installed" -ne 0 ]; then
+    echo "warning: Antigravity could not be installed, so 'agy' does not work." >&2
   fi
 fi
 

@@ -1,0 +1,36 @@
+{
+  "modelProvider": "gemini",
+  "permissions": {
+    "allow": [
+      "command(git status)",
+      "command(git log)",
+      "command(git diff)",
+      "command(git show)",
+      "command(git blame)",
+      "command(git grep)",
+      "command(git ls-files)",
+      "command(ls)",
+      "command(cat)",
+      "command(head)",
+      "command(tail)",
+      "command(wc)",
+      "command(grep)",
+      "command(rg)"
+    ],
+    "deny": [
+      "read_file(/home/vscode/.claude/.credentials.json)",
+      "read_file(/home/vscode/.claude/.claude.json)",
+      "read_file(/home/vscode/.codex/auth.json)",
+      "read_file(/home/vscode/.gemini/api-key)",
+      "read_file(/home/vscode/.ssh)",
+      "read_file(/home/vscode/.aws)",
+      "read_file(/home/vscode/.config/gh)",
+      "read_file(/home/vscode/.netrc)",
+      "read_file(/etc/sudoers)",
+      "read_file(/etc/sudoers.d)",
+      "read_file(/etc/shadow)",
+      "write_file(/etc)",
+      "command(sudo)"
+    ]
+  }
+}

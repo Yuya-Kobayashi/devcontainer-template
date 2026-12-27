@@ -1,7 +1,7 @@
 # devcontainer-template
 
-A starter repository for projects driven by **Claude Code** and **Codex** inside
-a locked-down dev container. Clone it, rename, and start building — the container,
+A starter repository for projects driven by **Claude Code**, **Codex** and
+optionally Google's **Antigravity** inside a locked-down dev container. Clone it, rename, and start building — the container,
 egress firewall, agent permissions, and automated Codex review are already wired
 up.
 
@@ -14,8 +14,8 @@ up.
 - **One way to open the container** — either:
   - **VS Code** with the **Dev Containers** extension (`ms-vscode-remote.remote-containers`), or
   - the **Dev Containers CLI**: `npm install -g @devcontainers/cli` (needs Node ≥ 22.12).
-- **Nothing else on the host.** Claude Code, Codex, `gh`, `uv`, and the firewall
-  are all installed *inside* the container; you don't install them on your machine.
+- **Nothing else on the host.** Claude Code, Codex, Antigravity, `gh`, `uv`, and the
+  firewall are all installed *inside* the container; you don't install them on your machine.
 
 ## Start a new project from this template
 
@@ -45,8 +45,8 @@ devcontainer exec --workspace-folder . zsh    # open a shell inside it
 
 Every **start** first applies the Squid + iptables lock; if that fails, the
 container stops. The **first** create then runs `.devcontainer/post-create.sh`,
-which installs Codex and Claude Code via their native installers, installs `uv` +
-`pre-commit`, and wires up the git pre-push Codex-review hook. There is no `sudo`
+which installs Codex, Claude Code and Antigravity, installs `uv` + `pre-commit`,
+and wires up the git pre-push Codex-review hook. There is no `sudo`
 inside the container.
 
 To test the lock, run `.devcontainer/check.sh` on the host.
@@ -70,7 +70,7 @@ main checkout on the host, then rebuild.
 
 ### What persists
 
-Claude, Codex, and `gh` auth live in **named volumes** keyed per project (see the
+Claude, Codex, Gemini, and `gh` auth live in **named volumes** keyed per project (see the
 [credentials table](.devcontainer/README.md#credentials)), so they **survive
 rebuilds** — you authenticate once per repo, not once per rebuild. The CLI tools
 themselves live in the non-persisted `~/.local`, so a rebuild reinstalls the
@@ -81,7 +81,7 @@ latest. Removing the *container* keeps the volumes; removing the *volumes*
 
 Because every config volume is keyed to `${devcontainerId}` (unique per
 workspace), you can run **multiple template-derived containers concurrently**
-without their Claude/Codex/`gh` state clobbering each other.
+without their Claude/Codex/Gemini/`gh` state clobbering each other.
 
 ## First-run setup inside the container
 
@@ -92,7 +92,8 @@ gh auth login --with-token   # paste a GitHub token, then Ctrl-D
 ```
 
 Use a GitHub token that reaches only this repository: see
-**[GitHub token](.devcontainer/README.md#github-token)**. All three logins are per
+**[GitHub token](.devcontainer/README.md#github-token)**. To use Antigravity (`agy`),
+add a **[Gemini API key](.devcontainer/README.md#gemini-api-key)**. All logins are per
 project: do this once in each repo. See the
 **[credentials table](.devcontainer/README.md#credentials)**.
 
@@ -105,6 +106,7 @@ project: do this once in each repo. See the
 | `.claude/agents/` | The agents that `AGENTS.md` delegates to, plus `orchestrator`: start it with `claude --agent orchestrator` for a main session that plans and delegates but cannot edit or run commands. |
 | `.claude/hooks/bash-guard.py` | Stops mistakes in shell commands: other owners' repositories, creating or deleting repositories, credential reads, `sudo`, moving the main checkout off `main`. |
 | `.claude/hooks/codex-review.py` | Codex reviews uncommitted changes on Stop and pushed commits on pre-push. Outside the container it runs in Codex's read-only sandbox. |
+| `.agents/` | Antigravity: a read-only `reviewer` agent, and the entry that runs `bash-guard.py` before its commands. |
 | `.claude/hooks/tests/` | Tests for the hooks and settings; each file runs with plain `python3`. |
 | `.githooks/pre-push` | Fires the pushed-commit Codex review (installed by post-create). |
 | `AGENTS.md` / `CLAUDE.md` | Agent guide and conventions — trim per project. |

@@ -46,14 +46,15 @@
     // --- Per-project (isolated) --------------------------------------------
     // Every config volume is keyed to ${devcontainerId}, which is unique per
     // workspace, so each project cloned from this template gets its OWN Claude,
-    // Codex, and gh state. Containers can run concurrently with no shared
+    // Codex, Gemini, and gh state. Containers can run concurrently with no shared
     // mutable state to clobber — Claude rewrites ~/.claude.json atomically
     // (temp file + rename), so a shared volume would be last-write-wins across
     // projects. Trade-off: authenticate each tool once per repo (claude login /
-    // codex login / gh auth login). All three volumes survive rebuilds of that
+    // codex login / gh auth login). All four volumes survive rebuilds of that
     // same project.
     "source=claude-config-${devcontainerId},target=/home/vscode/.claude,type=volume",
     "source=codex-config-${devcontainerId},target=/home/vscode/.codex,type=volume",
+    "source=gemini-config-${devcontainerId},target=/home/vscode/.gemini,type=volume",
     "source=gh-config-${devcontainerId},target=/home/vscode/.config/gh,type=volume",
     // Add project volumes here, each with a directory in the Dockerfile.
 
@@ -72,6 +73,8 @@
     // let it store .claude.json there directly ($CLAUDE_CONFIG_DIR/.claude.json).
     "CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
     "CODEX_HOME": "/home/vscode/.codex",
+    // Antigravity's update host is not on the allowlist; a rebuild updates it.
+    "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
     "FORCE_COLOR": "1",
     "HTTP_PROXY": "http://127.0.0.1:3128",
     "HTTPS_PROXY": "http://127.0.0.1:3128",

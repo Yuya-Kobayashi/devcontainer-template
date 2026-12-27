@@ -28,6 +28,7 @@ RUN apt-get update \
 RUN install -d -o vscode -g vscode \
       /home/vscode/.claude \
       /home/vscode/.codex \
+      /home/vscode/.gemini \
       /home/vscode/.config \
       /home/vscode/.config/gh \
       /home/vscode/.cache
@@ -50,6 +51,15 @@ RUN chown root:root /etc/squid/squid.conf /etc/squid/allowed-domains.acl \
 
 # Let root read the proxy logs: it lacks the capability to override permissions.
 RUN chown proxy:root /var/log/squid && chmod 2750 /var/log/squid
+
+# Antigravity: its start script, and rules that a session cannot edit. The admin
+# file limits what --dangerously-skip-permissions can approve.
+COPY .devcontainer/antigravity/agy.sh /usr/local/bin/agy
+COPY .devcontainer/antigravity/settings.json /usr/local/lib/devc/antigravity-settings.json
+COPY .devcontainer/antigravity/admin_settings.json /etc/antigravity/admin_settings.json
+RUN chown root:root /usr/local/bin/agy /etc/antigravity /etc/antigravity/admin_settings.json \
+ && chmod 0755 /usr/local/bin/agy /etc/antigravity \
+ && chmod 0644 /etc/antigravity/admin_settings.json /usr/local/lib/devc/antigravity-settings.json
 
 # Claude Code policy that a session cannot edit: the credential rules and a
 # root-owned copy of the Bash guard. Rebuild after changing either file. The last

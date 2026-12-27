@@ -115,7 +115,9 @@ lock_files_protected() {
   # shellcheck disable=SC2016  # expands in the container
   as_vscode /bin/sh -c '
     for f in /etc/squid/squid.conf /etc/squid/allowed-domains.acl /usr/local/sbin/devc-lock \
-      /etc/claude-code/managed-settings.json /usr/local/lib/devc/bash-guard.py; do
+      /etc/claude-code/managed-settings.json /usr/local/lib/devc/bash-guard.py \
+      /usr/local/bin/agy /usr/local/lib/devc/antigravity-settings.json \
+      /etc/antigravity/admin_settings.json; do
       [ -e "$f" ] && [ ! -w "$f" ] && [ ! -w "${f%/*}" ] || exit 1
     done'
 }
@@ -162,8 +164,13 @@ config_read_only() {
   ! as_vscode /bin/sh -c ': >>"$1/devcontainer.json"' sh "$dir"
 }
 
+antigravity_starts() {
+  as_vscode /usr/local/bin/agy --version | grep -q "^[0-9]"
+}
+
 run_checks() {
   check "allowed host works" curl_as vscode -x "$proxy" --fail https://api.github.com/zen
+  check "Gemini API reachable" curl_as vscode -x "$proxy" https://generativelanguage.googleapis.com/
   check "other host refused" proxy_refuses https://example.com/
   check "raw IP address refused" proxy_refuses https://140.82.112.3/
   check "plain HTTP refused" proxy_refuses http://github.com/
@@ -176,6 +183,7 @@ run_checks() {
   check "lock and policy files not writable" lock_files_protected
   check "auto mode set, bypass mode off" permission_mode_set
   check "managed Bash guard works" managed_guard_works
+  check "Antigravity starts" antigravity_starts
   check "root's PATH not writable" root_path_safe
   check ".devcontainer read-only" config_read_only
 }

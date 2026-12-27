@@ -1,7 +1,7 @@
 # devcontainer
 
-A locked-down dev container for working with **Claude Code** and **Codex** under
-an egress allowlist firewall. This is the project-agnostic baseline; extend it
+A locked-down dev container for working with **Claude Code**, **Codex** and
+**Antigravity** under an egress allowlist firewall. This is the project-agnostic baseline; extend it
 per project (see "Customize per project").
 
 ## What's inside
@@ -12,6 +12,8 @@ per project (see "Customize per project").
   tracks latest instead of freezing at image-build) + **gh**.
 - **Codex CLI**, installed into the persisted `CODEX_HOME`; it powers the
   automated reviewer Stop hook (`.claude/hooks/codex-review.py`).
+- **Antigravity** (`agy`), Google's coding agent, for a second opinion. Optional: it
+  needs a [Gemini API key](#gemini-api-key).
 - **ripgrep, fd, jq** and the **Squid + iptables firewall**.
 
 The container's own files:
@@ -25,6 +27,7 @@ The container's own files:
 | `post-create.sh` | Installs the agents and git hooks as `vscode`, once per container |
 | `check.sh` | Tests the lock from the host |
 | `managed-settings.json` | Claude Code policy, installed root-owned in `/etc/claude-code/`: the permission mode, the credential rules and the Bash guard |
+| `antigravity/` | Start script and root-owned rules for Antigravity |
 
 ## Security model
 
@@ -71,6 +74,25 @@ editing the workspace. On the host only the project's own copies apply.
 If the guard itself fails, the command is blocked. After changing it, run
 `python3 .claude/hooks/tests/test_bash_guard.py` and rebuild the container.
 
+### Antigravity's permissions
+
+Antigravity's own auto mode needs a sandbox that cannot start in this container, so
+`agy` works from a list of allowed commands instead:
+
+- **Without asking** it can read files in the workspace and run the read-only
+  commands in `antigravity/settings.json`. In an interactive session it asks before
+  anything else. In an `agy -p` run, anything else ends the run without an answer,
+  and `agy` still exits with 0.
+- **Denied** are the same credential files as for Claude, and the Bash guard checks
+  its commands too (`.agents/hooks.json`). Paths in this file must be absolute:
+  Antigravity does not expand `~`.
+- **`--dangerously-skip-permissions`** approves file edits, but no commands outside
+  the list. `antigravity/admin_settings.json` sets this, and turns off plugins, MCP
+  servers and remote control.
+
+The rules are root-owned in the image: edit them on the host and rebuild the
+container. The Bash guard is the exception, because its entry is in the workspace.
+
 ### What the sandbox does not cover
 
 The workspace is shared with the host. The container can change files there that
@@ -79,7 +101,7 @@ or a rebuild on the host:
 
 - `.git/config` and the git hooks. `post-create.sh` itself installs a `pre-push`
   hook in the shared `.git/hooks`, which also runs when you push from the host.
-- `.claude/` (settings, hooks, agents) and editor files such as `.vscode/`.
+- `.claude/` and `.agents/` (settings, hooks, agents) and editor files such as `.vscode/`.
 - `.devcontainer/` changes that arrive through a branch or a merge.
 
 Allowed hosts are reachable in full: the lock cannot tell your GitHub repository
@@ -100,13 +122,14 @@ Run this on the host while the container is up:
 |--------------|-----------------------------------------------|-------|
 | Claude Code  | `claude-config-${devcontainerId}`             | **Per project** (unique per repo) |
 | Codex        | `codex-config-${devcontainerId}`              | **Per project** (unique per repo) |
+| Antigravity  | `gemini-config-${devcontainerId}`             | **Per project** (unique per repo) |
 | GitHub (`gh`)| `gh-config-${devcontainerId}`                 | **Per project** (unique per repo) |
 
 Every volume is keyed to `${devcontainerId}` (unique per workspace), so each
-repo cloned from this template gets its **own** Claude, Codex, and GitHub state.
-Authenticate each tool once per repo — `claude login`, `codex login`, and
-`gh auth login` — after which it persists. All three volumes survive container
-rebuilds of that same project.
+repo cloned from this template gets its **own** Claude, Codex, Gemini, and GitHub
+state. Authenticate each tool once per repo — `claude login`, `codex login`,
+`gh auth login`, and a [Gemini API key](#gemini-api-key) for Antigravity — after
+which it persists. All four volumes survive container rebuilds of that same project.
 
 `~/.gitconfig` is not on a volume. `post-create.sh` connects git to the `gh` login
 again after each rebuild. Set your commit name and email without `--global`, so
@@ -138,6 +161,26 @@ you can:
 
 The Codex review hook also posts its result as a commit status if the token can
 write Commit statuses, and skips that otherwise.
+
+### Gemini API key
+
+Antigravity works with an API key only. A Google login would need several more open
+hosts, so a Google AI subscription cannot be used here. The key is billed per use.
+
+1. In [Google AI Studio](https://aistudio.google.com/apikey), create a key in a new,
+   empty Google Cloud project, so that it cannot reach anything else you run on
+   Google Cloud. Restrict it to the Gemini API and set a budget alert.
+2. Store it from a terminal in the container. The input stays hidden:
+
+   ```bash
+   read -rs KEY; (umask 077; printf %s "$KEY" > ~/.gemini/api-key); unset KEY
+   ```
+
+3. Try it: `agy --agent reviewer -p "What is this repository for?"`
+
+`agy` passes the key to Antigravity only, so other programs in the container do not
+get it from their environment. To remove it, delete `~/.gemini/api-key`, and the key
+itself in AI Studio.
 
 ## Adding an allowed domain
 

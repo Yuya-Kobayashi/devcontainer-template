@@ -11,7 +11,8 @@ real limits. It checks:
      every command that names a repository explicitly is denied.
   2. Creating, deleting, transferring, renaming, archiving or forking a
      repository, through `gh repo` or `gh api`, whoever owns it.
-  3. Printing the GitHub token (`gh auth token`, `echo $GH_TOKEN` and equivalents).
+  3. Printing the GitHub token (`gh auth token`, `echo $GH_TOKEN` and equivalents)
+     or the Gemini API key.
   4. `sudo`, always.
   5. Reading credential files (see CREDENTIALS).
   6. Moving the main checkout off `main` with `git checkout`/`git switch`:
@@ -29,6 +30,10 @@ exits non-zero, which blocks the command when the hook entry has
 system version on macOS. It also runs from a root-owned copy outside the
 repository, so it finds the project through $CLAUDE_PROJECT_DIR and never
 through its own path.
+
+Antigravity runs the same file (.agents/hooks.json). Its calls look different and
+need a different answer. It lets a command run if a hook fails, so the hook entry
+there turns a failure into a denial.
 """
 from __future__ import annotations
 
@@ -43,6 +48,7 @@ from urllib.parse import unquote
 
 HOME = os.path.expanduser("~")
 PROJECT_DIR = ""  # set in main()
+FROM_ANTIGRAVITY = False  # set in main()
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASS|CREDENTIAL|AUTH|_PAT$|KEY$", re.I)
 
 
@@ -58,11 +64,12 @@ def redact(text: str) -> str:
 
 
 def deny(reason: str) -> None:
-    print(json.dumps({
+    reason = f"bash-guard: {redact(reason)}"
+    print(json.dumps({"decision": "deny", "reason": reason} if FROM_ANTIGRAVITY else {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": f"bash-guard: {redact(reason)}",
+            "permissionDecisionReason": reason,
         }
     }))
     sys.exit(0)
@@ -689,9 +696,9 @@ def check_branch_change(sub: str, args: list, tree: str) -> None:
 
 # --- Credentials -------------------------------------------------------------
 
-# Files, and directories with everything in them. Under ~/.claude and ~/.codex
-# only the credential files are listed: memory and saved tool output live there
-# too, and Claude has to be able to read those.
+# Files, and directories with everything in them. Under ~/.claude, ~/.codex and
+# ~/.gemini only the credential files are listed: memory and saved tool output live
+# there too, and the agents have to be able to read those.
 CREDENTIALS = ["/etc/sudoers", "/etc/sudoers.d", "/etc/shadow"]
 # Directories that hold a credential file among other things. Naming a file or
 # folder inside them is fine; copying or searching all of them is not.
@@ -700,7 +707,8 @@ for _home in sorted({HOME, os.path.realpath(HOME)}):
     CREDENTIALS += [f"{_home}/{_path}" for _path in (".ssh", ".aws", ".config/gh", ".netrc")]
 for _variable, _default, _files in (
         ("CLAUDE_CONFIG_DIR", ".claude", (".credentials.json", ".claude.json")),
-        ("CODEX_HOME", ".codex", ("auth.json",))):
+        ("CODEX_HOME", ".codex", ("auth.json",)),
+        ("", ".gemini", ("api-key", "antigravity-cli/antigravity-oauth-token"))):  # no variable
     for _parent in sorted({f"{HOME}/{_default}", f"{os.path.realpath(HOME)}/{_default}",
                            os.path.normpath(os.environ.get(_variable) or f"{HOME}/{_default}")}):
         CREDENTIAL_PARENTS.append(_parent)
@@ -801,7 +809,8 @@ def check_credentials(commands: list[Command]) -> None:
 
 # --- Token output -------------------------------------------------------------
 
-TOKEN_VARIABLES = {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
+TOKEN_VARIABLES = {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+                   "GEMINI_API_KEY"}
 
 
 def check_token_output(commands: list[Command]) -> None:
@@ -816,14 +825,21 @@ def check_token_output(commands: list[Command]) -> None:
             continue
         if (cmd.name in ("echo", "printf") and any(v in word for v in values for word in cmd.argv)
                 or cmd.name == "printenv" and TOKEN_VARIABLES & set(cmd.argv)):
-            deny("this prints the GitHub token. Use `gh auth status` to check the login.")
+            deny("this prints an access token. Use `gh auth status` to check the GitHub login.")
 
 
 # --- Entry point -------------------------------------------------------------
 
 def main() -> None:
-    global PROJECT_DIR
+    global PROJECT_DIR, FROM_ANTIGRAVITY
     data = json.loads(sys.stdin.buffer.read())
+    if "toolCall" in data:
+        FROM_ANTIGRAVITY = True
+        call = data["toolCall"]
+        if call["name"] != "run_command":
+            return
+        data = {"tool_name": "Bash", "cwd": data.get("cwd"),
+                "tool_input": {"command": call["args"]["CommandLine"]}}
     # A hook that matches Bash also gets commands started by the Monitor tool.
     # They arrive as a Bash call, or as Monitor if the matcher names it.
     if data.get("tool_name") not in ("Bash", "Monitor"):

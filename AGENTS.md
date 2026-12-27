@@ -21,16 +21,18 @@ blocked, add the narrowest domain entry to `.devcontainer/allowed-domains.acl` a
 document why (see `.devcontainer/README.md`).
 
 Keep credentials out of the repository. Claude state belongs in
-`/home/vscode/.claude`, Codex state/auth in `$CODEX_HOME` (`/home/vscode/.codex`);
-both are persisted named volumes.
+`/home/vscode/.claude`, Codex state/auth in `$CODEX_HOME` (`/home/vscode/.codex`),
+Antigravity state and the Gemini API key in `/home/vscode/.gemini`; all three are
+persisted named volumes.
 
 The `bash-guard.py` hook blocks shell commands that read credentials, print the
-GitHub token or use `sudo`. It prevents mistakes and is not a security boundary:
-if it blocks something you need, ask the user instead of working around it.
-`gh`/`git` may name only repos whose **owner** is allowed, for reads too: the
-`origin` owner plus the comma-separated `$BASH_GUARD_ALLOWED_OWNERS`. Creating,
-deleting, transferring, renaming, archiving and forking repos is blocked for
-every owner, through `gh repo` and `gh api` alike.
+GitHub token or the Gemini API key, or use `sudo`. It prevents mistakes and is
+not a security boundary: if it blocks something you need, ask the user instead of
+working around it. `gh`/`git` may name only repos whose **owner** is allowed, for
+reads too: the `origin` owner plus the comma-separated
+`$BASH_GUARD_ALLOWED_OWNERS`. Creating, deleting, transferring, renaming,
+archiving and forking repos is blocked for every owner, through `gh repo` and `gh
+api` alike.
 
 ## Reaching the user mid-run (send-to-user)
 
@@ -163,6 +165,21 @@ Every agent in the table pins `effort:`; without it, an agent inherits the
 session's level. `orchestrator` pins neither model nor effort on purpose: it is
 the main session, so the session's own model and `modelSettings` apply.
 Never set `CLAUDE_CODE_EFFORT_LEVEL`: it overrides both.
+
+### Second opinion from Gemini
+
+`agy` runs Google's Antigravity in the container. Use it when the user asks for it
+or for a second opinion from another model: every call is billed to the user's
+Gemini API key, and sends what it reads to Google.
+
+```sh
+agy --agent reviewer --print-timeout 10m -p "Review the changes in \`git diff main...HEAD\`."
+```
+
+The agent (`.agents/agents/reviewer.md`) can read and run a few read-only commands,
+not edit. A command that is not allowed ends the run without an answer, and `agy`
+still exits with 0, so check that there is one. Verify its findings before acting
+on them. Never add `--dangerously-skip-permissions`.
 
 ### Main-loop token use
 

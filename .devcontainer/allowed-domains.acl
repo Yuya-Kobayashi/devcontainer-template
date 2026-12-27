@@ -2,7 +2,7 @@
 # Loaded by Squid as an `acl ... dstdomain` source file. A leading dot matches
 # the bare host plus all subdomains; bare entries match only that host.
 #
-# This is the project-agnostic baseline: the two coding agents, GitHub, and
+# This is the project-agnostic baseline: the three coding agents, GitHub, and
 # PyPI. Add a project's own endpoints below the marker. After editing, rebuild
 # the container or reload the list from the host; see README.md, "Adding an
 # allowed domain".
@@ -16,6 +16,9 @@
 # OpenAI / ChatGPT (Codex CLI install script + binary download, auth, API).
 .openai.com
 .chatgpt.com
+# Gemini API, for Antigravity with an API key. Its updates and telemetry use other
+# hosts, which stay blocked; a Google login would need several more.
+generativelanguage.googleapis.com
 
 # --- Source control / packages ---
 # GitHub (git, gh CLI, raw content, container registry).
