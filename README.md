@@ -103,7 +103,6 @@ project: do this once in each repo. See the
 |------|------------|
 | `.devcontainer/` | The container, Squid+iptables egress firewall, and lifecycle scripts. See its [README](.devcontainer/README.md). |
 | `.claude/settings.json` | Allowed commands, denied credential files, and the two hooks below. The [permission mode](.devcontainer/README.md#claudes-permissions) is set in the image, not here. |
-| `.claude/agents/` | The agents that `AGENTS.md` delegates to, plus `orchestrator`: start it with `claude --agent orchestrator` for a main session that plans and delegates but cannot edit or run commands. |
 | `.claude/hooks/bash-guard.py` | Stops mistakes in shell commands: other owners' repositories, creating or deleting repositories, credential reads, `sudo`, moving the main checkout off `main`. |
 | `.claude/hooks/codex-review.py` | Codex reviews uncommitted changes on Stop and pushed commits on pre-push. Outside the container it runs in Codex's read-only sandbox. |
 | `.agents/` | Antigravity: a read-only `reviewer` agent, and the entry that runs `bash-guard.py` before its commands. |
