@@ -106,21 +106,6 @@ Two rules protect work already in flight:
   base is another feature branch; merge the base PR first, then retarget the
   dependent PR to `main` — otherwise it lands on a stale non-main base.
 
-## Second opinion from Gemini
-
-`agy` runs Google's Antigravity in the container. Use it when the user asks for it
-or for a second opinion from another model: every call is billed to the user's
-Gemini API key, and sends what it reads to Google.
-
-```sh
-agy --agent reviewer --print-timeout 10m -p "Review the changes in \`git diff main...HEAD\`."
-```
-
-The agent (`.agents/agents/reviewer.md`) can read and run a few read-only commands,
-not edit. A command that is not allowed ends the run without an answer, and `agy`
-still exits with 0, so check that there is one. Verify its findings before acting
-on them. Never add `--dangerously-skip-permissions`.
-
 ## Shared cache vs. corpus
 
 Never build the path of a shared or generated file by hand. Take the root from

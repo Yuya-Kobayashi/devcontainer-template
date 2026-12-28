@@ -28,6 +28,7 @@ The container's own files:
 | `check.sh` | Tests the lock from the host |
 | `managed-settings.json` | Claude Code policy, installed root-owned in `/etc/claude-code/`: the permission mode, the credential rules and the Bash guard |
 | `antigravity/` | Start script and root-owned rules for Antigravity |
+| `antigravity-hooks.json` | Makes Antigravity run the Bash guard before each command |
 
 ## Security model
 
@@ -86,7 +87,8 @@ Antigravity's own auto mode needs a sandbox that cannot start in this container,
   anything else. In an `agy -p` run, anything else ends the run without an answer,
   and `agy` still exits with 0.
 - **Denied** are the same credential files as for Claude, and the Bash guard checks
-  its commands too (`.agents/hooks.json`). It also refuses the options of allowed
+  its commands too: `post-create.sh` copies `antigravity-hooks.json` to
+  `~/.gemini/config/hooks.json`, which counts for every project. It also refuses the options of allowed
   commands that write a file or start a program. Paths in `settings.json` must be
   absolute: Antigravity does not expand `~`.
 - **`--dangerously-skip-permissions`** approves file edits, but no commands outside
@@ -95,7 +97,7 @@ Antigravity's own auto mode needs a sandbox that cannot start in this container,
 
 Like Claude's rules, these prevent mistakes and are not a security boundary. They are
 root-owned in the image: edit them on the host and rebuild the container. Only the
-entry that starts the Bash guard is in the workspace.
+entry that starts the Bash guard is not root-owned.
 
 ### What the sandbox does not cover
 
@@ -105,7 +107,7 @@ or a rebuild on the host:
 
 - `.git/config` and the git hooks. `post-create.sh` itself installs a `pre-push`
   hook in the shared `.git/hooks`, which also runs when you push from the host.
-- `.claude/` and `.agents/` (settings, hooks, agents) and editor files such as `.vscode/`.
+- `.claude/` (settings, hooks) and editor files such as `.vscode/`.
 - `.devcontainer/` changes that arrive through a branch or a merge.
 
 Allowed hosts are reachable in full: the lock cannot tell your GitHub repository
@@ -180,7 +182,7 @@ hosts, so a Google AI subscription cannot be used here. The key is billed per us
    read -rs KEY; (umask 077; printf %s "$KEY" > ~/.gemini/api-key); unset KEY
    ```
 
-3. Try it: `agy --agent reviewer -p "What is this repository for?"`
+3. Try it: `agy -p "What is this repository for?"`
 
 `agy` passes the key to Antigravity and the commands that it runs, not to Claude,
 Codex or your shell. To remove it, delete `~/.gemini/api-key`, and the key

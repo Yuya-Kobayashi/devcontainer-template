@@ -105,7 +105,6 @@ project: do this once in each repo. See the
 | `.claude/settings.json` | Allowed commands, denied credential files, and the two hooks below. The [permission mode](.devcontainer/README.md#claudes-permissions) is set in the image, not here. |
 | `.claude/hooks/bash-guard.py` | Stops mistakes in shell commands: other owners' repositories, creating or deleting repositories, credential reads, `sudo`, moving the main checkout off `main`. |
 | `.claude/hooks/codex-review.py` | Codex reviews uncommitted changes on Stop and pushed commits on pre-push. Outside the container it runs in Codex's read-only sandbox. |
-| `.agents/` | Antigravity: a read-only `reviewer` agent, and the entry that runs `bash-guard.py` before its commands. |
 | `.claude/hooks/tests/` | Tests for the hooks and settings; each file runs with plain `python3`. |
 | `.githooks/pre-push` | Fires the pushed-commit Codex review (installed by post-create). |
 | `AGENTS.md` / `CLAUDE.md` | Agent guide and conventions — trim per project. |
