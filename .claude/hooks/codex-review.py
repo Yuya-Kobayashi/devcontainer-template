@@ -147,11 +147,10 @@ REVIEWS_DIR = os.environ.get("CODEX_REVIEW_DIR") or os.path.join(LOG_DIR, "codex
 # recorded SHA) instead of re-reviewing the whole branch on every Stop.
 STATE_PATH = os.environ.get("CODEX_REVIEW_STATE") or os.path.join(LOG_DIR, "codex-review-state.json")
 
-# Trunk refs a feature branch may fork from (AGENTS.md). Committed work is
-# reviewed against the *newest* of these that HEAD descends from — so a stale
-# local `main` (behind a freshly-merged `origin/main`) doesn't make the review
-# span commits already merged upstream. No fetch: uses whatever refs are present.
-BASE_BRANCHES = ("main", "origin/main")
+# The refs that can say what is on trunk (AGENTS.md); the first one that exists
+# decides. Full names, because a local branch or tag called `origin/main` would win
+# over the short one. No fetch: uses whatever refs are present.
+BASE_BRANCHES = ("refs/remotes/origin/main", "refs/heads/main")
 
 
 def is_reviewable(path: str) -> bool:
@@ -247,38 +246,55 @@ def merge_base(root, a, b):
 
 
 def is_ancestor(root, a, b):
+    """True when `a` is in the history of `b`. False too when git can't say, e.g.
+    because `a` no longer exists: delta_for then reviews more, never less."""
     r = git(["merge-base", "--is-ancestor", a, b], cwd=root)
     return r is not None and r.returncode == 0
 
 
-def trunk_merge_base(root, head):
-    """The newest merge-base of `head` across BASE_BRANCHES, or None.
+class TrunkLookupError(Exception):
+    """Git could not say what is on trunk. That is not "nothing to review"."""
 
-    For each present trunk ref, take merge-base(head, ref); keep the
-    descendant-most. So an out-of-date local `main` (older merge-base) yields to
-    a fresher `origin/main` and the review covers only the branch's own commits —
-    not ones already merged upstream. Falls back gracefully when a ref is absent
-    (no remote) or when the two have diverged (keeps the first)."""
-    best = None
+
+def trunk_ref(root):
+    """The commit of the first ref in BASE_BRANCHES that exists: `origin/main`, and the
+    local `main` only without it. What is on `origin/main` came through a pull request;
+    a branch merged into the local `main` and never pushed was reviewed nowhere. Raises
+    TrunkLookupError when a lookup fails or neither ref exists."""
     for ref in BASE_BRANCHES:
-        sha = rev(root, ref)
-        if not sha:
-            continue
-        mb = merge_base(root, head, sha)
-        if mb and (best is None or is_ancestor(root, best, mb)):
-            best = mb       # mb is at or after `best` → newer trunk point
-    return best
+        # `%(objecttype)` makes git read the commit, so a missing one is an error. For a
+        # broken ref file or a dangling symbolic ref it is not: symbolic-ref tells below.
+        r = git(["for-each-ref", "--format=%(refname) %(objecttype) %(objectname)", ref],
+                cwd=root)
+        if r is None or r.returncode != 0:
+            raise TrunkLookupError(f"could not look up {ref}")
+        for line in r.stdout.splitlines():
+            if line.split()[0] == ref:  # it lists `<ref>/...` as well
+                return line.split()[-1]
+        link = git(["symbolic-ref", "--quiet", ref], cwd=root)
+        if link is None or link.returncode != 1:  # 1 = no symbolic ref
+            raise TrunkLookupError(f"could not look up {ref}")
+    raise TrunkLookupError("found neither origin/main nor a local main")
+
+
+def trunk_merge_base(root, head):
+    """The merge-base of `head` with trunk (`trunk_ref`). Raises TrunkLookupError when
+    git finds none."""
+    mb = merge_base(root, head, trunk_ref(root))
+    if not mb:
+        raise TrunkLookupError("could not find the merge-base with trunk")
+    return mb
 
 
 def delta_for(root, head, last_reviewed):
     """The range to review for commit `head`, or (None, None) when there's nothing
     un-reviewed beyond the trunk. `base` is `last_reviewed` when it's still a valid
-    ancestor on this line (so each commit is reviewed once), else the newest trunk
-    merge-base (local or remote `main`)."""
+    ancestor on this line (so each commit is reviewed once), else the trunk
+    merge-base. Raises TrunkLookupError when git can't find that one."""
     if not head:
         return (None, None)
     mb = trunk_merge_base(root, head)
-    if not mb or mb == head:
+    if mb == head:
         return (None, None)  # no commits beyond the trunk
     if last_reviewed == head:
         return (None, None)  # already reviewed up to head
@@ -293,8 +309,10 @@ def delta_for(root, head, last_reviewed):
 
 
 def diff_has_reviewable(root, base, head):
-    """True when the `base..head` diff touches a code/design file."""
-    r = git(["diff", "--name-only", base, head], cwd=root)
+    """True when the `base..head` diff touches a code/design file. A rename counts
+    as a deletion and an addition: git otherwise lists only the new name, and code
+    renamed to a data file would look like data."""
+    r = git(["diff", "--no-renames", "--name-only", base, head], cwd=root)
     if r is None or r.returncode != 0:
         return False
     return any(is_reviewable(p.strip().strip('"'))
@@ -370,15 +388,13 @@ def has_reviewable_changes(root):
     """True when `root` has uncommitted changes to a code/design file. Any path
     under a nested `.worktrees/` is ignored so reviewing a parent checkout never
     pulls in another worktree's work (gitignore already hides these; this is
-    belt-and-suspenders)."""
-    r = git(["status", "--porcelain", "--untracked-files=all"], cwd=root)
+    belt-and-suspenders). A rename counts as a deletion and an addition, as in
+    diff_has_reviewable."""
+    r = git(["status", "--porcelain", "--no-renames", "--untracked-files=all"], cwd=root)
     if r is None or r.returncode != 0:
         return False
     for line in r.stdout.splitlines():
-        path = line[3:].strip()
-        if " -> " in path:  # rename: "old -> new"
-            path = path.split(" -> ", 1)[1]
-        path = path.strip('"')
+        path = line[3:].strip().strip('"')
         if not path or path.startswith(".worktrees/"):
             continue
         if is_reviewable(path):
@@ -786,7 +802,14 @@ def run_pre_push(pushed_shas):
 
     state = load_state()
     key = os.path.realpath(root)
-    base, h = delta_for(root, head, state.get(key))
+    try:
+        base, h = delta_for(root, head, state.get(key))
+    except TrunkLookupError as e:
+        # Not reviewed, so not green. The state stays as it is: a later push tries again.
+        log_event({"event": "review", "root": root_label(root), "mode": "base",
+                   "head": head[:12], "status": "no_output", "error": str(e)})
+        _post_review_status(root, head, {"status": "no_output"}, slug=slug)
+        return
     if base is None:
         # Nothing beyond main, or already reviewed: the head is mergeable as far as
         # review goes, so mark the gate status green (a required check would
