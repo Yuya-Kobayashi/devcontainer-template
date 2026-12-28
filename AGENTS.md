@@ -20,6 +20,13 @@ bypass or broaden the firewall without explicit approval. If a needed endpoint i
 blocked, add the narrowest domain entry to `.devcontainer/allowed-domains.acl` and
 document why (see `.devcontainer/README.md`).
 
+To look something up, use WebSearch first: it runs outside the container, so the
+firewall does not limit it. WebFetch reaches only allowed hosts, among them English
+and Japanese Wikipedia and arXiv. The errors `self signed certificate` and
+`proxy refused the connection` mean that a host is blocked: do not retry, go back to
+WebSearch. On arXiv open the `/abs/` or `/html/` page, because WebFetch returns a PDF
+as raw data.
+
 Keep credentials out of the repository. Claude state belongs in
 `/home/vscode/.claude`, Codex state/auth in `$CODEX_HOME` (`/home/vscode/.codex`),
 Antigravity state and the Gemini API key in `/home/vscode/.gemini`; all three are

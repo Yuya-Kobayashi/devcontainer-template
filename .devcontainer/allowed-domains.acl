@@ -2,10 +2,10 @@
 # Loaded by Squid as an `acl ... dstdomain` source file. A leading dot matches
 # the bare host plus all subdomains; bare entries match only that host.
 #
-# This is the project-agnostic baseline: the three coding agents, GitHub, and
-# PyPI. Add a project's own endpoints below the marker. After editing, rebuild
-# the container or reload the list from the host; see README.md, "Adding an
-# allowed domain".
+# This is the project-agnostic baseline: the three coding agents, GitHub, PyPI,
+# Wikipedia and arXiv. Add a project's own endpoints below the marker. After
+# editing, rebuild the container or reload the list from the host; see README.md,
+# "Adding an allowed domain".
 
 # --- Coding agents ---
 # Anthropic / Claude Code (the CLI itself + telemetry + the native installer at
@@ -28,6 +28,14 @@ ghcr.io
 # PyPI (pip / uv dependencies).
 .pypi.org
 .pythonhosted.org
+
+# --- Reference reading ---
+# English and Japanese Wikipedia and arXiv, for WebFetch: full articles and papers,
+# where a web search gives only excerpts. Anyone can edit Wikipedia without an
+# account, so like github.com it is also a way out for data.
+en.wikipedia.org
+ja.wikipedia.org
+arxiv.org
 
 # --- Project-specific endpoints ---------------------------------------------
 # Add the hostnames your project needs below, e.g.:
