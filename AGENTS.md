@@ -106,75 +106,70 @@ Two rules protect work already in flight:
   base is another feature branch; merge the base PR first, then retarget the
   dependent PR to `main` — otherwise it lands on a stale non-main base.
 
-## Model split: the main loop orchestrates, pinned agents execute
+## Model split: the main loop orchestrates, workers execute
 
 An **orchestrator-class** main model is Fable, or Opus 5.6 or later. It plans,
-decides and reviews, and hands work to the pinned agents in `.claude/agents/`
-when that pays. On any other main model the split does not apply.
-
-Delegation keeps an agent's reading and output out of the main context. On
-Fable it also moves work to a cheaper model; on Opus the full-tier agents cost
-the same per token, so the smaller context is the only gain.
+decides and reviews, and hands work to `worker` agents when that pays: this keeps
+their reading and output out of the main context. On any other main model the split
+does not apply.
 
 **Delegate** independent work that can run in parallel, bulky reading or output,
 work larger than one context window, and a fresh review of finished work.
 
 **Keep in the main loop** planning, final review and judgment, orchestration
 `Bash` (git/gh/skills), anything that needs the full conversation, small edits,
-and a single chain of dependent steps whose context is already loaded, which an
-agent would have to load again.
+and a single chain of dependent steps whose context is already loaded.
 
-Treat this as the user's standing request for subagent use in every session. It
-is a convention, not a hook.
+Treat this as the user's standing request for subagent use in every session, and for
+setting `model` and `effort` in each call. It is a convention, not a hook.
 
-**Two kinds of session.** A normal session orchestrates as described above, and
-may make small edits and run commands itself. A session started with
-`claude --agent orchestrator` (`.claude/agents/orchestrator.md`) cannot edit or
-run commands, so on any main model it hands every such step to an agent: code,
-commits, pushes, issues, pull requests and merges to `coder` or `coder-lite`,
-and reviews to a `worker` that did not write the change. It has a change merged
-only if the user or this file allows it. The agents push, merge and write to
-GitHub only when told, so the brief must name each of those steps.
+**Name model and effort in every call to `worker`. Advanced is the default.** Use
+Economy or Standard only if you are sure: the brief spells out every step, no judgment
+is needed, and a check shows whether the result is right. **If in doubt, use Advanced.**
+Other rules and skills name the tier, never the model.
 
-| Agent | Tier | Delegate to it |
+| Tier | Call | For |
 |---|---|---|
-| `coder` | full | Edits plus their tests, builds and formatters, when the plan may need judgment mid-flight |
-| `coder-lite` | budget | Routine, fully specified, low-risk edits: spelled-out diffs, renames, boilerplate, doc/config tweaks |
-| `worker` | full | Non-editing legwork: bulk reading, code search, verifying a change, second opinions, research |
-| `worker-lite` | budget | Mechanical collection: grep-and-summarize sweeps, checklist verification, inventories |
+| Economy | `haiku`, medium | Inventories, search and list, checks against a fixed list |
+| Standard | `sonnet`, medium | Edits given word for word, renames, and running their tests |
+| Advanced | `opus`, medium | Everything else: code that needs judgment, debugging, research, normal reviews |
+| Advanced, high | `opus`, high | System and detailed design, design documents, critical reviews, artistic judgment |
+| Expert | `fable` | Only if the user asks for it |
 
-Give `coder`/`coder-lite` a concrete plan, the target files or worktree, and
-acceptance checks, then review its report and diff. Choose a budget tier only
-when the task cannot need judgment mid-flight: rework costs more than it saves.
+Agents that only this repository has keep the model and effort in their file. Do not
+set them in the call unless this repository's rules say so.
 
-**Choose the model by choosing the agent.** Agent names are role + tier, never
-model names. Each agent in the table pins `model:` and `effort:` in its
-frontmatter, so retargeting a tier is an edit to one file; keep model names out
-of prompts and other docs. Do not use the Agent tool's per-call `model` override
-or set `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`: both outrank the pin, so the agent's
-file no longer says what runs.
+**The brief** says the goal, the worktree and files, what the worker may change, each
+commit, push, merge or GitHub write you want, and the checks. Then review its report
+and diff. A worker that may change nothing
+is told so: it has every tool except `Agent`, so this is an instruction, not a lock.
 
-**Prefer pinned agents to built-ins.** This repo does not pin a built-in's model
-or effort, and general-purpose inherits the session model. Use `worker` for what
-Explore or a read-only general-purpose agent would do, and `coder` for
-implementation. If no pinned agent fits, work in the main loop or add one.
+**One owner.** Dependent steps, such as finding, fixing and testing a bug, go to one
+worker. Findings go back to it with `SendMessage`. A new worker reviews the fix.
+If an Economy or Standard worker reports a doubt, fails a check or gets a finding, the
+task goes to a new worker on Advanced instead.
 
-**Effort.** `modelSettings` in `.claude/settings.json` sets the Opus main loop to
-xhigh. Its key names one model version, so update it for each new Opus release.
-Every agent in the table pins `effort:`; without it, an agent inherits the
-session's level. `orchestrator` pins neither model nor effort on purpose: it is
-the main session, so the session's own model and `modelSettings` apply.
-Never set `CLAUDE_CODE_EFFORT_LEVEL`: it overrides both.
+**Agent or skill.** How to do something is a skill; give the worker its path. Another
+topic, person or tier is a line in the brief or the call. Add an agent only for a limit
+that a call can't set, such as fewer tools. Skills that start agents run only in the
+main session. Prefer `worker` to built-in agents.
+
+**Two kinds of session.** A normal session may make small edits and run commands
+itself. A session started with `claude --agent orchestrator` cannot, so on any main
+model it hands every such step to a worker. It has a change merged only if the user or
+this file allows it.
+
+**Settings.** `modelSettings` in `.claude/settings.json` sets the Opus main loop to
+xhigh. Its key names one model version, so update it for each new Opus release. Never
+set `CLAUDE_CODE_EFFORT_LEVEL` or `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`: they overrule
+the call.
 
 ### Main-loop token use
 
-Cost is mostly context size times turns, so keep both small:
-
 - Batch independent tool calls in one turn.
-- Print only what you need: counts, filtered lines, line ranges. Send bulky
-  output to a file; Bash output over `bashOutputMaxChars` (settings.json) is
-  cut to a preview plus a file path.
-- Ask agents for short reports: conclusions and `file:line` references.
+- Print only what you need. Send bulky output to a file; Bash output over
+  `bashOutputMaxChars` (settings.json) is cut to a preview plus a file path.
+- Ask workers for short reports: conclusions and `file:line` references.
 - Start a new session for unrelated work instead of carrying old context.
 
 ## Second opinion from Gemini
