@@ -707,9 +707,9 @@ def run_case(command: str, options: dict, fixtures: dict) -> str:
 
 
 def antigravity_hook_problems() -> list:
-    """The entry in .agents/hooks.json has to run the guard, and to deny if it fails."""
+    """The entry in .devcontainer/antigravity-hooks.json has to run the guard, and to deny if it fails."""
     root = Path(__file__).resolve().parents[3]
-    entry = json.loads((root / ".agents/hooks.json").read_text())["bash-guard"]["PreToolUse"][0]
+    entry = json.loads((root / ".devcontainer/antigravity-hooks.json").read_text())["bash-guard"]["PreToolUse"][0]
     problems = [] if entry["matcher"] == "run_command" else ["wrong matcher"]
     for stdin, expected in (
             ('{"toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}}}', ""),
@@ -808,7 +808,7 @@ def main() -> int:
     hook_problems = antigravity_hook_problems()
     if hook_problems:
         failed += 1
-        print(f"FAIL [.agents/hooks.json] {hook_problems}")
+        print(f"FAIL [.devcontainer/antigravity-hooks.json] {hook_problems}")
     crashes = parser_failures()
     if crashes:
         failed += 1

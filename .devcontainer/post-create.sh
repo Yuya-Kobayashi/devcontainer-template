@@ -137,6 +137,9 @@ if [ ! -x "$HOME/.local/share/antigravity/antigravity" ]; then
   fi
 fi
 
+# Antigravity reads this file in every project. It runs the Bash guard before each command.
+install -D -m 0644 .devcontainer/antigravity-hooks.json "$HOME/.gemini/config/hooks.json"
+
 # `uv` gives skills/tooling fast, isolated Python environments; pre-commit runs
 # the repo's hooks if a .pre-commit-config.yaml is present. ~/.local is not a
 # persisted volume, so this reinstalls on each create — same as claude/codex.

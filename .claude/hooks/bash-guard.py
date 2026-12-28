@@ -31,7 +31,7 @@ system version on macOS. It also runs from a root-owned copy outside the
 repository, so it finds the project through $CLAUDE_PROJECT_DIR and never
 through its own path.
 
-Antigravity runs the same file (.agents/hooks.json). Its calls look different and
+Antigravity runs the same file (.devcontainer/antigravity-hooks.json). Its calls look different and
 need a different answer. It lets a command run if a hook fails, so the hook entry
 there turns a failure into a denial.
 """
