@@ -1,9 +1,4 @@
 {
-  "modelSettings": {
-    "claude-opus-5-6": {
-      "effortLevel": "xhigh"
-    }
-  },
   "bashOutputMaxChars": 10000,
   "permissions": {
     "allow": [
